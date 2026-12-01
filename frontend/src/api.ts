@@ -62,6 +62,32 @@ export interface Project {
   localPath?: string
   defaultBranch: string
 }
+export interface FsDirEntry {
+  name: string
+  path: string
+  isGit: boolean
+}
+
+export interface FsBrowseResult {
+  path: string
+  parent?: string | null
+  home?: string | null
+  roots: string[]
+  dirs: FsDirEntry[]
+}
+
+export interface RepoInspect {
+  ok: boolean
+  isGitRepo?: boolean
+  insideRepo?: string | null
+  path?: string
+  remoteUrl?: string | null
+  currentBranch?: string | null
+  defaultBranch?: string
+  branches?: string[]
+  error?: string
+}
+
 export interface CopilotInstruction {
   id: string
   workspaceId: string

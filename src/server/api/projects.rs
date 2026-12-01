@@ -5,6 +5,9 @@ use crate::server::models::Project;
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::process::Command;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,8 +58,23 @@ async fn create(
     if body.kind == "git" && body.remote_url.as_deref().unwrap_or("").is_empty() {
         return Err(ApiError::bad_request("git 项目需要 remoteUrl"));
     }
-    if body.kind == "local" && body.local_path.as_deref().unwrap_or("").is_empty() {
-        return Err(ApiError::bad_request("本地项目需要 localPath"));
+    if body.kind == "local" {
+        let raw = body.local_path.as_deref().unwrap_or("").trim();
+        if raw.is_empty() {
+            return Err(ApiError::bad_request("本地项目需要 localPath"));
+        }
+        let p = Path::new(raw);
+        if !p.is_dir() {
+            return Err(ApiError::bad_request("本地目录不存在或不可访问"));
+        }
+        if let Some(root) = repo_toplevel(p).await
+            && !same_dir(&root, p)
+        {
+            return Err(ApiError::bad_request(format!(
+                "请选择 Git 仓库根目录：{}",
+                root.display()
+            )));
+        }
     }
     let id = crate::new_id();
     sqlx::query("INSERT INTO projects (id, workspace_id, name, kind, remote_url, local_path, default_branch) VALUES (?,?,?,?,?,?,?)")
@@ -125,6 +143,309 @@ async fn delete(
     Ok(HttpResponse::Ok().json(json!({ "ok": true })))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FsQuery {
+    workspace_id: String,
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectQuery {
+    workspace_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectReq {
+    kind: String,
+    path: Option<String>,
+    remote_url: Option<String>,
+}
+
+/// 目录选择器的快捷入口：Windows 列出可用盘符，其他平台从根目录开始。
+fn browse_roots() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        ('A'..='Z')
+            .filter_map(|c| {
+                let p = format!("{c}:\\");
+                Path::new(&p).exists().then_some(p)
+            })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        vec!["/".to_string()]
+    }
+}
+
+fn browse_default() -> PathBuf {
+    std::env::current_dir()
+        .ok()
+        .or_else(|| std::env::var("USERPROFILE").ok().map(PathBuf::from))
+        .or_else(|| std::env::var("HOME").ok().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }))
+}
+
+fn browse_home() -> Option<String> {
+    std::env::var("USERPROFILE")
+        .ok()
+        .or_else(|| std::env::var("HOME").ok())
+}
+
+/// 浏览控制面所在机器的目录，供项目创建时选择本地路径。
+async fn fs_browse(
+    state: SharedState,
+    user: AuthUser,
+    query: web::Query<FsQuery>,
+) -> ApiResult<HttpResponse> {
+    require(&state.db, &query.workspace_id, &user.id, "admin").await?;
+    let requested = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(browse_default);
+    if !requested.is_dir() {
+        return Err(ApiError::bad_request("目录不存在或不可访问"));
+    }
+    let path = requested;
+    let mut dirs = Vec::new();
+    let mut rd = tokio::fs::read_dir(&path)
+        .await
+        .map_err(|e| ApiError::bad_request(format!("无法读取目录: {e}")))?;
+    while let Some(entry) = rd
+        .next_entry()
+        .await
+        .map_err(|e| ApiError::bad_request(format!("无法读取目录: {e}")))?
+    {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') || matches!(name.as_str(), "node_modules" | "target" | "dist") {
+            continue;
+        }
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let child = entry.path();
+        dirs.push(json!({
+            "name": name,
+            "path": child.to_string_lossy(),
+            "isGit": child.join(".git").exists(),
+        }));
+    }
+    dirs.sort_by(|a, b| {
+        a["name"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+    });
+    let display = path.to_string_lossy().to_string();
+    let parent = path
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .filter(|p| !p.is_empty() && p != &display);
+    Ok(HttpResponse::Ok().json(json!({
+        "path": display,
+        "parent": parent,
+        "home": browse_home(),
+        "roots": browse_roots(),
+        "dirs": dirs,
+    })))
+}
+
+fn is_internal_branch(name: &str) -> bool {
+    name.starts_with("fux/task-")
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+async fn repo_toplevel(path: &Path) -> Option<PathBuf> {
+    crate::git::git(path, &["rev-parse", "--show-toplevel"])
+        .await
+        .ok()
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
+async fn inspect_local(path: &Path) -> serde_json::Value {
+    if !path.is_dir() {
+        return json!({ "ok": false, "isGitRepo": false, "error": "目录不存在或不可访问" });
+    }
+    let display = path.to_string_lossy().to_string();
+    let toplevel = repo_toplevel(path).await;
+    let is_root = toplevel
+        .as_ref()
+        .map(|root| same_dir(root, path))
+        .unwrap_or(false);
+    if !is_root {
+        return json!({
+            "ok": true,
+            "isGitRepo": false,
+            "insideRepo": toplevel.map(|p| p.to_string_lossy().to_string()),
+            "path": display,
+            "branches": [],
+            "defaultBranch": "main",
+        });
+    }
+    let mut branches: Vec<String> = crate::git::git(
+        path,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .await
+    .unwrap_or_default()
+    .lines()
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(ToString::to_string)
+    .collect();
+    branches.retain(|b| !is_internal_branch(b));
+    let current = crate::git::git(path, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != "HEAD");
+    let detected = crate::git::detect_default_branch(path).await;
+    let default = if !is_internal_branch(&detected) && branches.contains(&detected) {
+        detected
+    } else {
+        ["main", "master", "develop"]
+            .iter()
+            .find(|b| branches.iter().any(|x| x == *b))
+            .map(|b| (*b).to_string())
+            .or_else(|| branches.first().cloned())
+            .unwrap_or_else(|| "main".into())
+    };
+    let remote = crate::git::git(path, &["remote", "get-url", "origin"])
+        .await
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    if let Some(cur) = &current
+        && !is_internal_branch(cur)
+        && !branches.contains(cur)
+    {
+        branches.push(cur.clone());
+    }
+    if !branches.contains(&default) {
+        branches.push(default.clone());
+    }
+    branches.sort();
+    branches.dedup();
+    json!({
+        "ok": true,
+        "isGitRepo": true,
+        "path": display,
+        "currentBranch": current,
+        "defaultBranch": default,
+        "branches": branches,
+        "remoteUrl": remote,
+    })
+}
+
+async fn inspect_remote(url: &str) -> serde_json::Value {
+    let out = tokio::time::timeout(
+        Duration::from_secs(25),
+        Command::new("git")
+            .args(["ls-remote", "--symref", url])
+            .output(),
+    )
+    .await;
+    match out {
+        Ok(Ok(o)) if o.status.success() => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            let mut branches = Vec::new();
+            let mut default = String::new();
+            for line in text.lines() {
+                if let Some(rest) = line.strip_prefix("ref: ") {
+                    if let Some(head) = rest.split_whitespace().next()
+                        && let Some(name) = head.strip_prefix("refs/heads/")
+                    {
+                        default = name.to_string();
+                    }
+                } else if let Some((_, reference)) = line.split_once('\t')
+                    && let Some(name) = reference.strip_prefix("refs/heads/")
+                {
+                    branches.push(name.to_string());
+                }
+            }
+            branches.retain(|b| !is_internal_branch(b));
+            branches.sort();
+            branches.dedup();
+            if default.is_empty() || is_internal_branch(&default) || !branches.contains(&default) {
+                default = ["main", "master", "develop"]
+                    .iter()
+                    .find(|b| branches.iter().any(|x| x == *b))
+                    .map(|b| (*b).to_string())
+                    .or_else(|| branches.first().cloned())
+                    .unwrap_or_else(|| "main".into());
+            }
+            if !branches.contains(&default) {
+                branches.push(default.clone());
+                branches.sort();
+            }
+            json!({
+                "ok": true,
+                "isGitRepo": true,
+                "remoteUrl": url,
+                "currentBranch": null,
+                "defaultBranch": default,
+                "branches": branches,
+            })
+        }
+        Ok(Ok(o)) => json!({
+            "ok": false,
+            "isGitRepo": false,
+            "error": format!("git 认证/网络失败: {}", String::from_utf8_lossy(&o.stderr).trim()),
+        }),
+        Ok(Err(e)) => json!({
+            "ok": false,
+            "isGitRepo": false,
+            "error": format!("无法执行 git: {e}"),
+        }),
+        Err(_) => json!({
+            "ok": false,
+            "isGitRepo": false,
+            "error": "检测超时（25s）",
+        }),
+    }
+}
+
+/// 选择目录或填写 Remote URL 后检测仓库与分支，供项目表单自动填充。
+async fn inspect_source(
+    state: SharedState,
+    user: AuthUser,
+    query: web::Query<InspectQuery>,
+    body: web::Json<InspectReq>,
+) -> ApiResult<HttpResponse> {
+    require(&state.db, &query.workspace_id, &user.id, "admin").await?;
+    let value = match body.kind.as_str() {
+        "git" => {
+            let url = body.remote_url.as_deref().unwrap_or("").trim();
+            if url.is_empty() {
+                return Err(ApiError::bad_request("请填写 Remote URL"));
+            }
+            inspect_remote(url).await
+        }
+        "local" => {
+            let raw = body.path.as_deref().unwrap_or("").trim();
+            if raw.is_empty() {
+                return Err(ApiError::bad_request("请选择项目目录"));
+            }
+            inspect_local(Path::new(raw)).await
+        }
+        _ => return Err(ApiError::bad_request("kind 只能为 git/local")),
+    };
+    Ok(HttpResponse::Ok().json(value))
+}
+
 pub fn routes(cfg: &mut web::ServiceConfig) {
     cfg.route("/workspaces/{id}/projects", web::get().to(list))
         .route("/workspaces/{id}/projects", web::post().to(create))
@@ -132,5 +453,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
             "/projects/{id}/test-connection",
             web::post().to(test_connection),
         )
-        .route("/projects/{id}", web::delete().to(delete));
+        .route("/projects/{id}", web::delete().to(delete))
+        .route("/fs/browse", web::get().to(fs_browse))
+        .route("/projects/inspect", web::post().to(inspect_source));
 }
