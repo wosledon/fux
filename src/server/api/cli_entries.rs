@@ -69,9 +69,8 @@ async fn detect(
     let mut available_count = 0;
     let mut results = Vec::with_capacity(total);
     for entry in entries {
-        let path = which::which(&entry.command)
-            .ok()
-            .map(|p| p.to_string_lossy().to_string());
+        let path =
+            crate::acp::resolve_command(&entry.command).map(|p| p.to_string_lossy().to_string());
         if path.is_some() {
             available_count += 1;
         }
@@ -139,11 +138,11 @@ async fn probe(
         require(&state.db, ws, &user.id, "member").await?;
     }
     let _ = user;
-    match which::which(&e.command) {
-        Ok(p) => {
+    match crate::acp::resolve_command(&e.command) {
+        Some(p) => {
             Ok(HttpResponse::Ok().json(json!({ "available": true, "path": p.to_string_lossy() })))
         }
-        Err(_) => Ok(HttpResponse::Ok().json(json!({ "available": false }))),
+        None => Ok(HttpResponse::Ok().json(json!({ "available": false }))),
     }
 }
 

@@ -2092,3 +2092,49 @@ async fn copilot_github_config_import_and_runtime_injection() {
     assert_eq!(s, 200, "{synced}");
     assert_eq!(synced["instructions"], 1, "重新导入应清理已删除的指令文件");
 }
+
+#[actix_web::test]
+async fn qwen_cli_is_seeded_with_acp_args() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "qwen-cli").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let (s, list) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/cli-entries?workspaceId={ws}")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{list}");
+    let qwen = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "cli-qwen")
+        .expect("应内置 Qwen Code CLI 条目");
+    assert_eq!(qwen["name"], "Qwen Code");
+    assert_eq!(qwen["kind"], "qwen");
+    assert_eq!(qwen["command"], "qwen");
+    assert_eq!(qwen["isDefault"], 1);
+    let args: Vec<String> = serde_json::from_str(qwen["args"].as_str().unwrap()).unwrap();
+    assert_eq!(args, vec!["--acp"]);
+
+    let (s, detected) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/cli-entries/detect?workspaceId={ws}")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{detected}");
+    assert!(
+        detected["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| { entry["entryId"] == "cli-qwen" })
+    );
+}

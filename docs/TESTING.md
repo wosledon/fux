@@ -2,7 +2,7 @@
 
 本文只写「怎么跑、怎么加」；功能需求见 [PRD.md](PRD.md)，命令速查见 [AGENTS.md](../AGENTS.md)。
 
-## 现有测试（共 40 个：21 单元 + 19 集成）
+## 现有测试（共 43 个：23 单元 + 20 集成）
 
 | 位置                       | 名称                                             | 覆盖                                                                                 |
 | -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -18,9 +18,12 @@
 | `tests/api.rs`             | `unblocking_normal_task_returns_to_ready_instead_of_stuck_in_progress` | 普通任务解除阻塞后重新排队，不进入无 Run 的进行中状态              |
 | `tests/api.rs`             | `concurrent_transitions_respect_expected_version` | 并发状态转移同一版本只能成功一次                                                   |
 | `tests/api.rs`             | `copilot_github_config_import_and_runtime_injection` | Copilot instructions/agents/skills 导入、RBAC、覆盖策略与运行时指令注入             |
+| `tests/api.rs`             | `qwen_cli_is_seeded_with_acp_args`                  | Qwen Code 默认 CLI 条目、`qwen --acp` 参数与探测结果                              |
 | `src/server/domain.rs`     | `transition_table` / `user_permissions`          | T1–T11 合法性与用户子集                                                             |
 | `src/server/workflow.rs`   | `validate_dag` / `readiness_and_sinks`            | DAG 校验、就绪判定、汇点与下游集                                                   |
 | `src/server/workflow.rs`   | `condition_*`                                     | 条件分支真实结果门控、cases 边环检测与返工下游                                     |
+| `src/acp.rs`               | 单元测试                                         | ACP 配置项/模型目录、Qwen model 与 thought_level 识别                              |
+| `src/runner.rs`            | `qwen_effort_uses_reasoning_effort_flag`         | Qwen 1.0 推理强度通过 `--reasoning-effort` 启动参数注入                            |
 | `src/git.rs`               | 单元测试                                         | PR/MR 链接推导、相对路径 worktree                                                  |
 | `src/server/secrets.rs`    | `roundtrip`                                      | AES-256-GCM 加解密                                                                 |
 | `src/server/gitflow.rs`    | `summary_truncation_keeps_utf8_boundaries`        | 中文摘要按 UTF-8 边界截断                                                          |

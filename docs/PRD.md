@@ -20,7 +20,7 @@
 | G2  | 可定制看板（泳道左右滑动）：任务按状态机流转，智能体自动认领并执行                                                  |
 | G3  | 任务全过程可见：GitHub Issue 式时间线 + 流式输出，人可随时评论干预                                                  |
 | G4  | 固化多节点编排（DAG + 并行）：节点可绑定不同项目（如先出 proto 再前后端并行开发），产物自动交接，节点状态与过程可见 |
-| G5  | 通过 ACP 接入 CLI（首批 Codex / OpenCode / Pi / Copilot CLI），每个智能体独立绑定模型与推理强度                     |
+| G5  | 通过 ACP 接入 CLI（首批 Codex / OpenCode / Pi / Copilot CLI / Qwen Code），每个智能体独立绑定模型与推理强度          |
 | G6  | 审核强制对接 PR/MR（git 原生实现），合并检测闭环                                                                    |
 | G7  | 多节点：另一台电脑安装 runtime 即注册加入（WS/SSE），远程执行 CLI；不做集群                                         |
 | G8  | 质量阀：循环抽搐 / 停滞 / 突然中断的检测与熔断，防止工作失控                                                        |
@@ -208,7 +208,7 @@ stateDiagram-v2
 
 | 配置项       | 说明                                                                                                 |
 | ------------ | ---------------------------------------------------------------------------------------------------- |
-| CLI 绑定     | 选择一个 ACP 适配器条目（Codex / OpenCode / Pi / Copilot CLI / 自定义，FR-09）；**无内置 loop**      |
+| CLI 绑定     | 选择一个 ACP 适配器条目（Codex / OpenCode / Pi / Copilot CLI / Qwen Code / 自定义，FR-09）；**无内置 loop** |
 | 模型         | 该 CLI 支持的模型名（每个智能体独立设置）                                                            |
 | 推理强度     | minimal / low / medium / high；优先经 ACP 配置项透传（如 OpenCode `effort`），不支持则写入会话提示词 |
 | 系统提示词   | 角色人设与 working agreement                                                                         |
@@ -270,7 +270,7 @@ stateDiagram-v2
   - Fux 内置 workspace MCP Server（FR-03 助理使用，也可授权给其他智能体）。
 - 验收：给智能体勾选某 MCP 后，其工具调用出现在时间线且受白名单约束。
 
-### FR-09 ACP 接入 CLI（首批 Codex / OpenCode / Pi / Copilot CLI）
+### FR-09 ACP 接入 CLI（首批 Codex / OpenCode / Pi / Copilot CLI / Qwen Code）
 
 - Fux 作为 **ACP Client**（协议：JSON-RPC 2.0 over stdio，newline-delimited）；CLI 子进程运行在任务所在节点（本地或远程 runtime，见 FR-10）。
 - 方法映射：
@@ -283,19 +283,20 @@ stateDiagram-v2
 | `session/update`                    | `agent_message_chunk / agent_thought_chunk / tool_call / tool_call_update / plan` → 映射为 TaskEvent 流 |
 | `session/request_permission`        | 生成审批卡片（FR-07），按策略自动或人工决策                                                             |
 | `session/cancel`                    | 暂停 / 取消任务；质量阀熔断时调用                                                                       |
-| `session/load`（可选能力）          | 恢复历史会话（OpenCode / Copilot CLI 支持）；不支持时以时间线摘要重建上下文                             |
-| `session/set_config_option`（可选） | 设置模型 / 推理强度（OpenCode 提供 `model` / `effort` 配置项）                                          |
+| `session/load`（可选能力）          | 恢复历史会话（OpenCode / Copilot CLI / Qwen Code 支持）；不支持时以时间线摘要重建上下文                  |
+| `session/set_config_option`（可选） | 设置模型 / 推理强度（OpenCode / Qwen Code 提供标准 ACP 配置项）                                        |
 
-- 适配器注册表（命令 + 参数 + env 模板），首批四条：
+- 适配器注册表（命令 + 参数 + env 模板），首批五个：
   - **Codex**：经 `codex-acp` 适配器（ACP 官方仓库维护）。
   - **OpenCode**：原生 ACP，`opencode acp`（调试可加 `--print-logs`，日志走 stderr）。
   - **Pi**：经 `pi-acp` 适配器（桥接 `pi --mode rpc`）。
   - **Copilot CLI**：原生 ACP（public preview），`copilot --acp --stdio`；安装 `npm i -g @github/copilot`。推理强度经**启动参数** `--effort=low|medium|high|xhigh|max` 注入（该参数作用于进程内所有会话、不可经 `session/new` 修改；Fux 每 Run 独立起进程，按智能体配置拼装启动参数）；工具白名单可映射启动参数 `--available-tools` / `--excluded-tools`；模型经 `/model` 命令（作为 ACP prompt 下发）设置。
+  - **Qwen Code 1.0**：原生 ACP，`qwen --acp`；安装 `npm i -g @qwen-code/qwen-code`。模型通过 ACP `configOptions` 设置；1.0 preview 未暴露 `thought_level` 时，推理强度通过启动参数 `--reasoning-effort=low|medium|high|xhigh|max` 注入。Windows 安装器未写入 PATH 时，Fux 额外探测 `%USERPROFILE%\\.qwen\\bin\\qwen\\qwen.exe`。
   - 允许用户自定义任意 ACP 兼容 CLI 条目。
-- 模型 / 推理强度：优先 ACP 配置项透传（OpenCode `model` / `effort`）或启动参数注入（Copilot CLI `--effort`）；均不支持时写入会话提示词，并在 Run 中记录实际生效值。
-- **CLI 认证用户自理**：在节点上完成（如 `opencode auth login`、codex 登录、pi 供应商配置、copilot 交互模式 `/login` 或 `COPILOT_GITHUB_TOKEN` 环境变量；Copilot CLI 亦支持 BYOK 供应商配置，免 GitHub 登录）；Fux 捕获 `auth_required` → 时间线提示卡片 + 节点页标记认证状态。
+- 模型 / 推理强度：优先 ACP 配置项透传（OpenCode / Qwen Code 模型）或启动参数注入（Copilot CLI `--effort`、Qwen Code `--reasoning-effort`）；均不支持时写入会话提示词，并在 Run 中记录实际生效值。
+- **CLI 认证用户自理**：在节点上完成（如 `opencode auth login`、codex 登录、pi 供应商配置、copilot 交互模式 `/login` 或 `COPILOT_GITHUB_TOKEN` 环境变量、Qwen Code API Key/Provider 配置；Copilot CLI 亦支持 BYOK 供应商配置，免 GitHub 登录）；Fux 捕获 `auth_required` → 时间线提示卡片 + 节点页标记认证状态。
 - 进程治理：崩溃 / EOF 检测 → 质量阀中断路径（FR-13）；stdout 协议流与 stderr 日志分离。
-- 验收：同一任务可分别用 Codex / OpenCode / Pi / Copilot CLI 执行，时间线呈现一致；模型与推理强度按智能体配置生效。
+- 验收：同一任务可分别用 Codex / OpenCode / Pi / Copilot CLI / Qwen Code 执行，时间线呈现一致；模型与推理强度按智能体配置生效。
 
 ### FR-10 多节点（runtime 安装即注册，非集群）
 
@@ -513,7 +514,7 @@ flowchart LR
 | M0 骨架                      | Actix-web + SQLx 迁移 + React(MUI) 脚手架；账号注册登录；工作区 / 项目（git/本地）CRUD                                                          | 注册后创建工作区并添加 git 项目，连接测试通过                                                 |
 | M1 手动看板 + 协作           | 看板 / 泳道（横向滚动）/ 任务 / 任务类型；手动拖拽；评论时间线；归档 7 天过滤；成员邀请与角色                                                   | 模板建卡 → 手动走完全流程；邀请成员并按角色限权                                               |
 | M2 单智能体 + PR/MR + 质量阀 | ACP Client + OpenCode 跑通；自动认领 + 租约；SSE 流式时间线；评论引导；push + PR/MR 链接 + 合并检测 + 返工闭环；质量阀（中断/硬上限/循环/停滞） | 待办任务自动执行并流式可见；未合并不可批准；杀进程自动回收；mock 循环被熔断                   |
-| M3 多 CLI + SKILL/MCP        | Codex / Pi / Copilot CLI 适配 + 注册表；模型 / 推理强度配置；审批卡片；SKILL/MCP 管理与授权；内置 workspace MCP                                 | 四个 CLI 各跑通一个任务；MCP 工具受白名单约束；助理经 MCP 建卡                                |
+| M3 多 CLI + SKILL/MCP        | Codex / Pi / Copilot CLI / Qwen Code 适配 + 注册表；模型 / 推理强度配置；审批卡片；SKILL/MCP 管理与授权；内置 workspace MCP                    | 五个 CLI 各跑通一个任务；MCP 工具受白名单约束；助理经 MCP 建卡                                |
 | M4 工作流                    | 工作流模板（节点 DAG，绑定智能体与项目）+ 依赖满足即并行推进 + 任务详情 DAG 视图 + 看板进度角标                                                 | 一句话发起 → 依赖满足即并行推进（可跨项目）→ 全部节点终结后进入审核；每个节点的状态与过程可查 |
 | M5 多节点                    | fux-runtime 配对加入（WS）；能力注册；亲和调度；租约回收                                                                                        | 全新机器 ≤ 5 分钟上线；任务分发到远程节点 CLI 执行；节点下线任务自动回收                      |
 
@@ -525,7 +526,7 @@ flowchart LR
 | --- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | 1   | 前端 UI = Material Design（MUI）                                                                                                      |
 | 2   | 「已阻塞」保留独立泳道；看板泳道左右滑动即可                                                                                          |
-| 3   | ACP 首批适配 Codex / OpenCode / Pi / Copilot CLI（默认内置条目）                                                                      |
+| 3   | ACP 首批适配 Codex / OpenCode / Pi / Copilot CLI / Qwen Code（默认内置条目）                                                        |
 | 4   | 多节点 = runtime 安装即注册（WS/SSE 出站，免复杂配置）；不做集群；SSH 非必需（v1 不做）                                               |
 | 5   | 审核强制对接 PR/MR；以 git 原生方式实现（推分支 + 链接 + 合并检测），不接平台 API                                                     |
 | 6   | 不做成本预算；改为质量阀（循环抽搐 / 停滞 / 突然中断 / 硬上限熔断）                                                                   |
@@ -541,7 +542,7 @@ flowchart LR
 
 | #   | 风险                                                                                 | 缓解                                                      |
 | --- | ------------------------------------------------------------------------------------ | --------------------------------------------------------- |
-| 1   | codex-acp / pi-acp 为第三方适配器；Copilot CLI ACP 尚处 public preview，接口可能变动 | 锁定版本 + 集成冒烟测试；initialize 能力协商兜底          |
+| 1   | codex-acp / pi-acp 为第三方适配器；Copilot CLI / Qwen Code ACP 仍在快速演进，接口可能变动 | 锁定版本 + 集成冒烟测试；initialize 能力协商兜底          |
 | 2   | 合并检测依赖 fetch 权限与默认分支正确性                                              | 人工确认已合并兜底（admin，留审计）；项目配置校验默认分支 |
 | 3   | 循环检测误报（合法的重复测试 / 重试）                                                | 阈值可配 + 工具白名单；熔断诊断卡片支持一键恢复           |
 | 4   | 节点 CLI 认证过期 / 漂移                                                             | auth_required 捕获 + 节点页认证状态 + 上线前 probe        |

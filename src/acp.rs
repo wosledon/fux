@@ -3,7 +3,7 @@
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -96,13 +96,53 @@ mod job {
     }
 }
 
+/// 解析 CLI 可执行文件；Qwen Windows 安装器默认不写入 PATH，额外探测用户目录。
+pub fn resolve_command(command: &str) -> Option<PathBuf> {
+    if let Ok(resolved) = which::which(command) {
+        return Some(resolved);
+    }
+    #[cfg(windows)]
+    if command == "qwen" {
+        let home = std::env::var_os("USERPROFILE")?;
+        let dir = PathBuf::from(home).join(".qwen").join("bin").join("qwen");
+        for name in ["qwen.exe", "qwen.cmd", "qwen.bat"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        let mut versioned = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("exe") {
+                    continue;
+                }
+                if path
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with("qwen-"))
+                    .unwrap_or(false)
+                {
+                    versioned.push(path);
+                }
+            }
+        }
+        versioned.sort();
+        if let Some(latest) = versioned.pop() {
+            return Some(latest);
+        }
+    }
+    None
+}
+
 /// 构建 ACP 子进程命令。
 /// Windows 上 npm 全局安装的 CLI 是 .cmd/.bat/.ps1 垫片，CreateProcess 不能直接执行，
-/// 需要经 cmd.exe / powershell 启动；其余情况优先使用 which 解析到的完整路径。
+/// 需要经 cmd.exe / powershell 启动；其余情况优先使用解析到的完整路径。
 fn build_command(command: &str, args: &[String]) -> Command {
     #[cfg(windows)]
     {
-        if let Ok(resolved) = which::which(command) {
+        if let Some(resolved) = resolve_command(command) {
             let ext = resolved
                 .extension()
                 .and_then(|e| e.to_str())
@@ -659,5 +699,41 @@ mod tests {
         assert_eq!(cat["models"][0]["id"], "x");
         assert_eq!(cat["currentModelId"], "x");
         assert_eq!(session_option_ids(&legacy), (None, None));
+    }
+
+    #[test]
+    fn qwen_config_options_use_standard_model_and_thought_level() {
+        let session = json!({
+            "sessionId": "qwen-session",
+            "configOptions": [
+                {
+                    "id": "model", "category": "model", "type": "select",
+                    "currentValue": "qwen3-coder-plus",
+                    "options": [
+                        { "value": "qwen3-coder-plus", "name": "Qwen3 Coder Plus" }
+                    ]
+                },
+                {
+                    "id": "reasoning_effort", "category": "thought_level", "type": "select",
+                    "currentValue": "medium",
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "medium", "name": "Medium" },
+                        { "value": "high", "name": "High" }
+                    ]
+                }
+            ]
+        });
+        assert_eq!(
+            session_option_ids(&session),
+            (
+                Some("model".to_string()),
+                Some("reasoning_effort".to_string())
+            )
+        );
+        let catalog = session_catalog(&session);
+        assert_eq!(catalog["currentModelId"], "qwen3-coder-plus");
+        assert_eq!(catalog["currentEffortId"], "medium");
+        assert_eq!(catalog["efforts"].as_array().unwrap().len(), 3);
     }
 }

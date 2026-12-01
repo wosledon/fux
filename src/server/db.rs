@@ -47,7 +47,7 @@ async fn encrypt_legacy_cli_env(pool: &SqlitePool) -> Result<()> {
     Ok(())
 }
 
-/// 默认 CLI 条目（PRD FR-09 首批四条 + 演示 mock）与本地节点。
+/// 默认 CLI 条目（PRD FR-09 首批五个 + 演示 mock）与本地节点。
 async fn seed(pool: &SqlitePool) -> Result<()> {
     let defaults = [
         ("cli-codex", "Codex", "codex", "codex-acp", "[]"),
@@ -66,6 +66,7 @@ async fn seed(pool: &SqlitePool) -> Result<()> {
             "copilot",
             "[\"--acp\",\"--stdio\"]",
         ),
+        ("cli-qwen", "Qwen Code", "qwen", "qwen", "[\"--acp\"]"),
         (
             "cli-mock",
             "Mock（演示/测试）",

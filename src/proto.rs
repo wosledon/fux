@@ -84,9 +84,10 @@ pub fn probe_clis() -> Vec<String> {
         "opencode",
         "pi-acp",
         "copilot",
+        "qwen",
         "fux-mock-agent",
     ] {
-        if which::which(name).is_ok() {
+        if crate::acp::resolve_command(name).is_some() {
             found.push(name.to_string());
         }
     }

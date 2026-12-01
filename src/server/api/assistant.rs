@@ -757,12 +757,7 @@ async fn chat(
     }
 
     let mut args: Vec<String> = serde_json::from_str(&cli.args).unwrap_or_default();
-    if cli.kind == "copilot" {
-        args.push(format!(
-            "--effort={}",
-            crate::runner::map_effort(&agent.reasoning_effort)
-        ));
-    }
+    crate::runner::apply_cli_args(&cli.kind, &agent.reasoning_effort, &mut args);
     let mut env: Vec<(String, String)> = crate::server::secrets::cli_env_plain(&cli.env_template)
         .as_object()
         .map(|m| {

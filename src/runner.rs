@@ -96,12 +96,21 @@ pub trait RunSink: Send + Sync {
     async fn session_started(&self, _session_id: &str) {}
 }
 
-/// 推理强度映射（Copilot 启动参数接受 low/medium/high/xhigh/max）。
+/// 推理强度映射（Copilot/Qwen 等 CLI 使用 low/medium/high/xhigh/max）。
 pub fn map_effort(effort: &str) -> String {
     match effort {
         "minimal" => "low".to_string(),
         "xhigh" | "max" => effort.to_string(),
         other => other.to_string(),
+    }
+}
+
+/// 按 CLI 类型补充启动参数；Qwen 1.0 未暴露 thought_level 时使用启动参数。
+pub fn apply_cli_args(cli_kind: &str, effort: &str, args: &mut Vec<String>) {
+    if cli_kind == "copilot" {
+        args.push(format!("--effort={}", map_effort(effort)));
+    } else if cli_kind == "qwen" && !effort.is_empty() {
+        args.push(format!("--reasoning-effort={}", map_effort(effort)));
     }
 }
 
@@ -312,9 +321,7 @@ async fn execute_inner(
     }));
 
     let mut args = spec.args.clone();
-    if spec.cli_kind == "copilot" {
-        args.push(format!("--effort={}", map_effort(&spec.effort)));
-    }
+    apply_cli_args(&spec.cli_kind, &spec.effort, &mut args);
 
     let mut env = spec.env.clone();
     crate::acp::tweak_env(&spec.cli_kind, &mut env);
@@ -543,6 +550,17 @@ async fn execute_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qwen_effort_uses_reasoning_effort_flag() {
+        let mut args = vec!["--acp".to_string()];
+        apply_cli_args("qwen", "minimal", &mut args);
+        assert_eq!(args, vec!["--acp", "--reasoning-effort=low"]);
+
+        let mut copilot = vec!["--acp".to_string(), "--stdio".to_string()];
+        apply_cli_args("copilot", "high", &mut copilot);
+        assert_eq!(copilot, vec!["--acp", "--stdio", "--effort=high"]);
+    }
 
     #[test]
     fn decide_permission_matches_agent_policy() {

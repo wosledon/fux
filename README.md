@@ -83,8 +83,9 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 | OpenCode    | `opencode acp`（原生）                   | `opencode auth login`                           |
 | Pi          | `pi-acp`（桥接 `pi --mode rpc`）         | pi 供应商配置                                   |
 | Copilot CLI | `copilot --acp --stdio`（原生，preview） | `/login` 或 `COPILOT_GITHUB_TOKEN`（支持 BYOK） |
+| Qwen Code  | `qwen --acp`（原生 ACP）               | API Key / Provider 配置                        |
 
-在「CLI 接入」页探测可用性，创建智能体时绑定并设置模型/推理强度（OpenCode 走 ACP 配置项，Copilot 走启动参数 `--effort`）。
+在「CLI 接入」页探测可用性，创建智能体时绑定并设置模型/推理强度（OpenCode/Qwen 模型走 ACP 配置项，Copilot/Qwen 推理强度走启动参数）。
 
 ### 多节点
 
@@ -98,7 +99,7 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test    # 40/40：状态机/RBAC/工作流/条件分支/并发/隔离/Copilot 导入/mock 端到端/质量阀
+cargo test    # 43/43：状态机/RBAC/工作流/条件分支/并发/隔离/Copilot 导入/Qwen CLI/mock 端到端/质量阀
 cd frontend; npm run lint
 cd frontend; npm run format:check
 cd frontend; npm run build   # tsc + vite
