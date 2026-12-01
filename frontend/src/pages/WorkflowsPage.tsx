@@ -5,8 +5,6 @@ import {
   Box,
   Typography,
   Button,
-  Card,
-  CardContent,
   Chip,
   Stack,
   Dialog,
@@ -18,13 +16,8 @@ import {
   IconButton,
   Alert,
   Tooltip,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
 } from '@mui/material'
+import { useTheme } from '@mui/material/styles'
 import AddIcon from '@mui/icons-material/Add'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import EditIcon from '@mui/icons-material/Edit'
@@ -36,8 +29,6 @@ import {
   post,
   del,
   parseJson,
-  STATUS_LABEL,
-  STATUS_COLOR,
   type Workflow,
   type WorkflowStage,
   type WorkflowVariable,
@@ -45,7 +36,8 @@ import {
   type Task,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { DeleteButton, EmptyState, useToast } from '../ui'
+import { DeleteButton, EmptyState, PageHeader, StatusChip, useToast } from '../ui'
+import { MONO_FONT } from '../theme'
 
 export default function WorkflowsPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -100,7 +92,7 @@ export default function WorkflowsPage() {
   return (
     <Box
       sx={{
-        p: { xs: 2, md: 3.5 },
+        p: { xs: 2, md: 2.5 },
         overflowY: 'auto',
         height: '100%',
         width: '100%',
@@ -108,178 +100,303 @@ export default function WorkflowsPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 0.5 }}>
-        <AccountTreeIcon sx={{ color: 'primary.main' }} />
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          工作流
-        </Typography>
-        {isAdmin && (
-          <Button
-            variant="contained"
-            startIcon={<AddIcon />}
-            onClick={() => nav(`/ws/${wsId}/workflows/new`)}
-          >
-            新建工作流
-          </Button>
-        )}
-      </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-        把标准做法固化成节点 DAG：每个节点绑定智能体与项目，依赖满足即自动并行推进；产物通过 git
-        分支交接。
-      </Typography>
+      <PageHeader
+        title="工作流"
+        desc="把标准做法固化成节点 DAG：每个节点绑定智能体与项目，依赖满足即自动并行推进；产物通过 git 分支交接。"
+        actions={
+          isAdmin && (
+            <Button
+              variant="contained"
+              startIcon={<AddIcon />}
+              onClick={() => nav(`/ws/${wsId}/workflows/new`)}
+            >
+              新建工作流
+            </Button>
+          )
+        }
+      />
 
-      {recent.length > 0 && (
-        <Card sx={{ mb: 2.5 }}>
-          <CardContent>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-              <HistoryIcon fontSize="small" color="primary" />
-              <Typography variant="subtitle2" fontWeight={700}>
-                最近实例
-              </Typography>
-              <Chip
-                size="small"
-                label={`${tasks.filter((t) => !!t.workflowId).length} 个流程任务`}
-                variant="outlined"
+      <Box
+        sx={{
+          display: 'grid',
+          gridTemplateColumns: { xs: '1fr', lg: 'minmax(0,1fr) 300px' },
+          gap: 2.5,
+          alignItems: 'start',
+        }}
+      >
+        <Box sx={{ minWidth: 0 }}>
+          {workflows.length === 0 ? (
+            <Box sx={{ border: '1px dashed', borderColor: 'divider', borderRadius: 1 }}>
+              <EmptyState
+                icon={<AccountTreeIcon />}
+                title="还没有工作流"
+                desc="创建一个模板，把「设计接口 → 前后端并行开发 → 联调验收」这类流程固定下来。"
+                action={
+                  isAdmin ? (
+                    <Button variant="contained" onClick={() => nav(`/ws/${wsId}/workflows/new`)}>
+                      新建工作流
+                    </Button>
+                  ) : undefined
+                }
               />
             </Box>
-            <TableContainer>
-              <Table size="small">
-                <TableHead>
-                  <TableRow>
-                    <TableCell>任务</TableCell>
-                    <TableCell>工作流</TableCell>
-                    <TableCell>进度</TableCell>
-                    <TableCell>状态</TableCell>
-                    <TableCell>更新时间</TableCell>
-                  </TableRow>
-                </TableHead>
-                <TableBody>
-                  {recent.map((task) => (
-                    <TableRow
-                      key={task.id}
-                      hover
-                      sx={{ cursor: 'pointer' }}
-                      onClick={() => nav(`/ws/${wsId}/tasks/${task.id}`)}
-                    >
-                      <TableCell>
-                        <Typography variant="body2" fontWeight={600} noWrap sx={{ maxWidth: 280 }}>
-                          {task.title}
+          ) : (
+            <Box
+              sx={{
+                display: 'grid',
+                gridTemplateColumns: { xs: '1fr', md: 'repeat(2, minmax(0, 1fr))' },
+                gap: 2,
+              }}
+            >
+              {workflows.map((wf) => {
+                const stages = parseJson<WorkflowStage[]>(wf.stages, [])
+                const variables = parseJson<WorkflowVariable[]>(wf.variables, [])
+                const runs = tasks.filter((t) => t.workflowId === wf.id)
+                const latest = runs
+                  .slice()
+                  .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]
+                return (
+                  <Box
+                    key={wf.id}
+                    sx={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      bgcolor: 'background.paper',
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      borderRadius: 1,
+                      overflow: 'hidden',
+                      transition: 'border-color .15s, box-shadow .15s',
+                      '&:hover': {
+                        borderColor: (theme) => theme.palette.text.primary,
+                        boxShadow: '0 8px 24px rgba(10,11,8,0.08)',
+                      },
+                    }}
+                  >
+                    <Box sx={{ p: 2, pb: 1.5 }}>
+                      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+                        <Typography
+                          variant="h6"
+                          noWrap
+                          sx={{ flexGrow: 1, minWidth: 0, fontSize: 16 }}
+                        >
+                          {wf.name}
                         </Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          #{task.id.slice(0, 8)}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>{task.workflowName || '—'}</TableCell>
-                      <TableCell>
-                        {task.stageDone ?? 0}/{task.stageTotal ?? 0} 节点
-                      </TableCell>
-                      <TableCell>
                         <Chip
                           size="small"
-                          label={STATUS_LABEL[task.status]}
-                          color={STATUS_COLOR[task.status]}
+                          variant="outlined"
+                          label={`${stages.length} 节点`}
+                          sx={{ flexShrink: 0 }}
                         />
-                      </TableCell>
-                      <TableCell>{task.updatedAt.slice(5, 16).replace('T', ' ')}</TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </TableContainer>
-          </CardContent>
-        </Card>
-      )}
-
-      {workflows.length === 0 && (
-        <EmptyState
-          icon={<AccountTreeIcon />}
-          title="还没有工作流"
-          desc="创建一个模板，把「设计 proto → 前后端并行开发 → 联调」这类流程固定下来。"
-          action={
-            isAdmin ? (
-              <Button variant="contained" onClick={() => nav(`/ws/${wsId}/workflows/new`)}>
-                新建工作流
-              </Button>
-            ) : undefined
-          }
-        />
-      )}
-
-      <Stack spacing={1.5}>
-        {workflows.map((wf) => {
-          const stages = parseJson<WorkflowStage[]>(wf.stages, [])
-          const variables = parseJson<WorkflowVariable[]>(wf.variables, [])
-          return (
-            <Card key={wf.id}>
-              <CardContent sx={{ py: 2, '&:last-child': { pb: 2 } }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
-                  <Typography fontWeight={700} sx={{ flexGrow: 1 }}>
-                    {wf.name}
-                  </Typography>
-                  <Chip size="small" variant="outlined" label={`${stages.length} 节点`} />
-                  {variables.length > 0 && (
-                    <Chip size="small" variant="outlined" label={`${variables.length} 变量`} />
-                  )}
-                  <Button
-                    size="small"
-                    variant="contained"
-                    startIcon={<PlayArrowIcon />}
-                    onClick={() => setRunning(wf)}
-                  >
-                    发起
-                  </Button>
-                  {isAdmin && (
-                    <Tooltip title="复制">
-                      <IconButton
-                        size="small"
-                        disabled={!!duplicating}
-                        onClick={() => void duplicate(wf)}
+                        {variables.length > 0 && (
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            label={`${variables.length} 变量`}
+                            sx={{ flexShrink: 0 }}
+                          />
+                        )}
+                      </Box>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{
+                          mt: 0.75,
+                          minHeight: 36,
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                          lineHeight: 1.6,
+                        }}
                       >
-                        <ContentCopyIcon fontSize="small" />
-                      </IconButton>
-                    </Tooltip>
-                  )}
-                  {isAdmin && (
-                    <Tooltip title="编辑">
-                      <IconButton
-                        size="small"
-                        onClick={() => nav(`/ws/${wsId}/workflows/${wf.id}`)}
-                      >
-                        <EditIcon fontSize="small" />
-                      </IconButton>
-                    </Tooltip>
-                  )}
-                  {isAdmin && (
-                    <DeleteButton
-                      title="删除工作流"
-                      onDelete={async () => {
-                        await del(`/workflows/${wf.id}`)
-                        await qc.invalidateQueries({ queryKey: ['workflows', wsId] })
+                        {wf.description || '未填写说明'}
+                      </Typography>
+                    </Box>
+
+                    <Box
+                      sx={{
+                        height: 124,
+                        px: 1.5,
+                        py: 1,
+                        bgcolor: 'background.default',
+                        borderTop: '1px solid',
+                        borderBottom: '1px solid',
+                        borderColor: 'divider',
                       }}
-                    />
-                  )}
-                </Box>
-                {wf.description && (
-                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
-                    {wf.description}
+                    >
+                      <WorkflowMiniGraph stages={stages} />
+                    </Box>
+
+                    <Box
+                      sx={{
+                        px: 1.25,
+                        py: 1,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 0.75,
+                        mt: 'auto',
+                      }}
+                    >
+                      <Button
+                        size="small"
+                        variant="contained"
+                        startIcon={<PlayArrowIcon />}
+                        onClick={() => setRunning(wf)}
+                      >
+                        发起
+                      </Button>
+                      <Typography
+                        sx={{ fontFamily: MONO_FONT, fontSize: 9.5, color: 'text.secondary' }}
+                      >
+                        {runs.length} 次运行
+                      </Typography>
+                      {latest && (
+                        <Typography
+                          noWrap
+                          sx={{ fontFamily: MONO_FONT, fontSize: 9.5, color: 'text.secondary' }}
+                        >
+                          {latest.updatedAt.replace('T', ' ').slice(5, 16)}
+                        </Typography>
+                      )}
+                      <Box sx={{ flexGrow: 1 }} />
+                      {isAdmin && (
+                        <Tooltip title="复制">
+                          <IconButton
+                            size="small"
+                            disabled={!!duplicating}
+                            onClick={() => void duplicate(wf)}
+                          >
+                            <ContentCopyIcon sx={{ fontSize: 15 }} />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                      {isAdmin && (
+                        <Tooltip title="编辑">
+                          <IconButton
+                            size="small"
+                            onClick={() => nav(`/ws/${wsId}/workflows/${wf.id}`)}
+                          >
+                            <EditIcon sx={{ fontSize: 15 }} />
+                          </IconButton>
+                        </Tooltip>
+                      )}
+                      {isAdmin && (
+                        <DeleteButton
+                          title="删除工作流"
+                          onDelete={async () => {
+                            await del(`/workflows/${wf.id}`)
+                            await qc.invalidateQueries({ queryKey: ['workflows', wsId] })
+                          }}
+                        />
+                      )}
+                    </Box>
+                  </Box>
+                )
+              })}
+            </Box>
+          )}
+        </Box>
+
+        <Box sx={{ position: { lg: 'sticky' }, top: 0, alignSelf: 'start' }}>
+          <Box
+            sx={{
+              border: '1px solid',
+              borderColor: 'divider',
+              borderRadius: 1,
+              bgcolor: 'background.paper',
+              overflow: 'hidden',
+            }}
+          >
+            <Box
+              sx={{
+                px: 2,
+                py: 1.5,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 1,
+                borderBottom: '1px solid',
+                borderColor: 'divider',
+              }}
+            >
+              <HistoryIcon sx={{ fontSize: 16, color: 'text.secondary' }} />
+              <Typography sx={{ flexGrow: 1, fontSize: 12.5, fontWeight: 700 }}>
+                最近运行
+              </Typography>
+              <Typography sx={{ fontFamily: MONO_FONT, fontSize: 10, color: 'text.secondary' }}>
+                {recent.length}
+              </Typography>
+            </Box>
+            {recent.length === 0 ? (
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: 'block', p: 2, lineHeight: 1.7 }}
+              >
+                还没有流程实例。从左侧模板发起后，运行进度会出现在这里。
+              </Typography>
+            ) : (
+              recent.map((task) => (
+                <Box
+                  key={task.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => nav(`/ws/${wsId}/tasks/${task.id}`)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      nav(`/ws/${wsId}/tasks/${task.id}`)
+                    }
+                  }}
+                  sx={{
+                    px: 1.5,
+                    py: 1.25,
+                    borderBottom: '1px solid',
+                    borderColor: 'divider',
+                    cursor: 'pointer',
+                    transition: 'background-color .15s',
+                    '&:last-of-type': { borderBottom: 0 },
+                    '&:hover': { bgcolor: 'action.hover' },
+                    '&:focus-visible': {
+                      outline: '2px solid',
+                      outlineColor: 'primary.main',
+                      outlineOffset: -2,
+                    },
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <StatusChip status={task.status} />
+                    <Box sx={{ flexGrow: 1 }} />
+                    <Typography
+                      sx={{ fontFamily: MONO_FONT, fontSize: 9.5, color: 'text.secondary' }}
+                    >
+                      {task.updatedAt.replace('T', ' ').slice(5, 16)}
+                    </Typography>
+                  </Box>
+                  <Typography sx={{ mt: 0.75, fontSize: 12.5, fontWeight: 600 }} noWrap>
+                    {task.title}
                   </Typography>
-                )}
-                <Box sx={{ display: 'flex', gap: 0.75, mt: 1.5, flexWrap: 'wrap' }}>
-                  {stages.map((s) => (
-                    <Chip
-                      key={s.key}
-                      size="small"
-                      label={s.name || s.key}
-                      variant="outlined"
-                      color={s.dependsOn.length === 0 ? 'primary' : 'default'}
-                    />
-                  ))}
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mt: 0.25 }}>
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      noWrap
+                      sx={{ flexGrow: 1 }}
+                    >
+                      {task.workflowName || '工作流'}
+                    </Typography>
+                    <Typography
+                      sx={{ fontFamily: MONO_FONT, fontSize: 9.5, color: 'text.secondary' }}
+                    >
+                      {task.stageDone ?? 0}/{task.stageTotal ?? 0}
+                    </Typography>
+                  </Box>
                 </Box>
-              </CardContent>
-            </Card>
-          )
-        })}
-      </Stack>
+              ))
+            )}
+          </Box>
+        </Box>
+      </Box>
 
       {running && (
         <RunDialog
@@ -293,6 +410,151 @@ export default function WorkflowsPage() {
           }}
         />
       )}
+    </Box>
+  )
+}
+
+function WorkflowMiniGraph({ stages }: { stages: WorkflowStage[] }) {
+  const theme = useTheme()
+  if (stages.length === 0) {
+    return (
+      <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>
+        <Typography variant="caption" color="text.secondary">
+          还没有节点
+        </Typography>
+      </Box>
+    )
+  }
+
+  const byKey = new Map(stages.map((s) => [s.key, s]))
+  const cache = new Map<string, number>()
+  const depthOf = (key: string, seen = new Set<string>()): number => {
+    const hit = cache.get(key)
+    if (hit !== undefined) return hit
+    const s = byKey.get(key)
+    if (!s || seen.has(key)) return 0
+    seen.add(key)
+    const upstream = [...new Set([...s.dependsOn, ...Object.values(s.cases || {})])].filter((k) =>
+      byKey.has(k),
+    )
+    const depth = upstream.length ? 1 + Math.max(...upstream.map((k) => depthOf(k, seen))) : 0
+    cache.set(key, depth)
+    return depth
+  }
+
+  const levels = new Map<number, WorkflowStage[]>()
+  for (const s of stages) {
+    const d = depthOf(s.key)
+    const list = levels.get(d) || []
+    list.push(s)
+    levels.set(d, list)
+  }
+
+  const nodeW = 98
+  const nodeH = 28
+  const gapX = 24
+  const gapY = 12
+  const pad = 10
+  const maxLevel = Math.max(...levels.keys())
+  const maxRows = Math.max(...[...levels.values()].map((l) => l.length))
+  const contentW = pad * 2 + (maxLevel + 1) * nodeW + maxLevel * gapX
+  const contentH = pad * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * gapY
+  const width = Math.max(440, contentW)
+  const height = Math.max(108, contentH)
+  const offsetX = (width - contentW) / 2
+  const offsetY = (height - contentH) / 2
+
+  const pos = new Map<string, { x: number; y: number }>()
+  for (const [level, list] of levels) {
+    const totalH = list.length * nodeH + Math.max(0, list.length - 1) * gapY
+    list.forEach((s, i) => {
+      pos.set(s.key, {
+        x: offsetX + pad + level * (nodeW + gapX),
+        y: offsetY + (contentH - pad * 2 - totalH) / 2 + pad + i * (nodeH + gapY),
+      })
+    })
+  }
+
+  const edges: { from: string; to: string }[] = []
+  for (const s of stages) {
+    const upstream = [...new Set([...s.dependsOn, ...Object.values(s.cases || {})])]
+    for (const from of upstream) if (byKey.has(from)) edges.push({ from, to: s.key })
+  }
+
+  const truncate = (v: string) => (v.length > 8 ? `${v.slice(0, 8)}…` : v)
+
+  return (
+    <Box
+      component="svg"
+      viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="xMidYMid meet"
+      aria-label="工作流节点预览"
+      sx={{ width: '100%', height: '100%', display: 'block' }}
+    >
+      {edges.map((e, i) => {
+        const a = pos.get(e.from)
+        const b = pos.get(e.to)
+        if (!a || !b) return null
+        const x1 = a.x + nodeW
+        const y1 = a.y + nodeH / 2
+        const x2 = b.x
+        const y2 = b.y + nodeH / 2
+        const mid = (x1 + x2) / 2
+        return (
+          <path
+            key={i}
+            d={`M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`}
+            fill="none"
+            stroke={theme.palette.text.disabled}
+            strokeWidth="1"
+          />
+        )
+      })}
+      {stages.map((s) => {
+        const p = pos.get(s.key)
+        if (!p) return null
+        const condition = s.kind === 'condition'
+        const entry = s.dependsOn.length === 0 && !condition
+        const accent = condition ? theme.palette.secondary.main : theme.palette.primary.main
+        return (
+          <g key={s.key}>
+            <title>{`${s.name || s.key} · ${s.key}`}</title>
+            <rect
+              x={p.x}
+              y={p.y}
+              width={nodeW}
+              height={nodeH}
+              rx="2"
+              fill={theme.palette.background.paper}
+              stroke={condition ? theme.palette.secondary.main : theme.palette.divider}
+              strokeDasharray={condition ? '4 3' : undefined}
+            />
+            {entry && <rect x={p.x} y={p.y} width="2" height={nodeH} fill={accent} />}
+            <text
+              x={p.x + 9}
+              y={p.y + nodeH / 2 + 3.4}
+              fill={theme.palette.text.primary}
+              fontFamily={theme.typography.fontFamily}
+              fontSize="9.5"
+              fontWeight="600"
+            >
+              {truncate(s.name || s.key)}
+            </text>
+            {condition && (
+              <text
+                x={p.x + nodeW - 7}
+                y={p.y + nodeH / 2 + 3.2}
+                fill={theme.palette.secondary.main}
+                fontFamily={theme.typography.fontFamily}
+                fontSize="8"
+                textAnchor="end"
+              >
+                IF
+              </text>
+            )}
+          </g>
+        )
+      })}
     </Box>
   )
 }

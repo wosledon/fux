@@ -78,6 +78,7 @@ import {
 } from '../ui'
 import WorkflowCanvas, { autoLayout, NODE_H_STATUS } from './WorkflowCanvas'
 import { alpha, useTheme } from '@mui/material/styles'
+import { MONO_FONT } from '../theme'
 
 const fmtEventTime = (s?: string) => (s ? `${s.slice(5, 10)} ${s.slice(11, 19)}` : '')
 
@@ -125,6 +126,10 @@ export default function TaskPage() {
   const toast = useToast()
   const theme = useTheme()
   const [tab, setTab] = useState(0)
+
+  useEffect(() => {
+    setTab(0)
+  }, [taskId])
   const [events, setEvents] = useState<Envelope[]>([])
   const [expandSignal, setExpandSignal] = useState<ExpandSignal>(null)
   const [comment, setComment] = useState('')
@@ -460,7 +465,7 @@ export default function TaskPage() {
             <Typography
               variant="body2"
               color="text.secondary"
-              sx={{ fontFamily: 'monospace', fontSize: 12 }}
+              sx={{ fontFamily: MONO_FONT, fontSize: 12 }}
             >
               #{task.id.slice(0, 8)}
             </Typography>
@@ -492,8 +497,20 @@ export default function TaskPage() {
                 <Typography variant="caption" color="text.secondary">
                   {data?.project?.name || '未关联项目'}
                 </Typography>
-                <Box sx={{ width: 3, height: 3, borderRadius: '50%', bgcolor: 'text.disabled' }} />
-                <Typography variant="caption" color="text.secondary">
+                <Box
+                  sx={{
+                    display: { xs: 'none', sm: 'block' },
+                    width: 3,
+                    height: 3,
+                    borderRadius: '50%',
+                    bgcolor: 'text.disabled',
+                  }}
+                />
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: { xs: 'none', sm: 'block' } }}
+                >
                   创建于 {task.createdAt?.replace('T', ' ').slice(0, 16)}
                 </Typography>
                 {task.workflowName || data?.workflow?.name ? (
@@ -517,7 +534,11 @@ export default function TaskPage() {
                     size="small"
                     variant="outlined"
                     label={task.branch}
-                    sx={{ fontFamily: 'monospace', fontSize: 11 }}
+                    sx={{
+                      display: { xs: 'none', sm: 'inline-flex' },
+                      fontFamily: MONO_FONT,
+                      fontSize: 11,
+                    }}
                   />
                 )}
                 {task.retryCount > 0 && (
@@ -637,8 +658,8 @@ export default function TaskPage() {
             mx: 'auto',
             mt: 3,
             display: 'grid',
-            gap: 3,
-            gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: 'minmax(0,1fr) 340px' },
+            gap: 2.5,
+            gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: '320px minmax(0,1fr)' },
             alignItems: 'start',
           }}
         >
@@ -650,61 +671,59 @@ export default function TaskPage() {
               bgcolor: 'background.paper',
               border: '1px solid',
               borderColor: 'divider',
-              borderRadius: 2,
+              borderRadius: 1,
               overflow: 'hidden',
-              boxShadow: (theme) =>
-                `0 8px 30px ${alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.035)}`,
             }}
           >
-            <Box
-              sx={{
-                position: 'sticky',
-                top: 0,
-                zIndex: 3,
-                px: { xs: 1, md: 2 },
-                borderBottom: '1px solid',
-                borderColor: 'divider',
-                bgcolor: 'background.paper',
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 2,
-              }}
-            >
-              <Tabs
-                value={tab}
-                onChange={(_, v) => setTab(v)}
-                variant="scrollable"
-                allowScrollButtonsMobile
-                sx={{ flexGrow: 1, minWidth: 0 }}
-              >
-                <Tab label={`实时动态  ${timeline.length}`} />
-                <Tab label="任务说明" />
-                {task.workflowId && <Tab label="执行流程" />}
-              </Tabs>
+            {task.workflowId && (
               <Box
                 sx={{
-                  display: { xs: 'none', md: 'flex' },
-                  alignItems: 'center',
-                  gap: 0.75,
-                  pr: 1,
+                  position: 'sticky',
+                  top: 0,
+                  zIndex: 3,
+                  px: { xs: 1, md: 2 },
+                  borderBottom: '1px solid',
+                  borderColor: 'divider',
+                  bgcolor: 'background.paper',
                   flexShrink: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 2,
                 }}
               >
+                <Tabs
+                  value={tab === 1 ? 1 : 0}
+                  onChange={(_, v) => setTab(v)}
+                  variant="scrollable"
+                  allowScrollButtonsMobile
+                  sx={{ flexGrow: 1, minWidth: 0 }}
+                >
+                  <Tab label={`任务动态  ${timeline.length}`} />
+                  <Tab label="执行流程" />
+                </Tabs>
                 <Box
                   sx={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    bgcolor: 'success.main',
-                    boxShadow: (theme) => `0 0 0 3px ${alpha(theme.palette.success.main, 0.12)}`,
+                    display: { xs: 'none', md: 'flex' },
+                    alignItems: 'center',
+                    gap: 0.75,
+                    pr: 1,
+                    flexShrink: 0,
                   }}
-                />
-                <Typography variant="caption" color="text.secondary">
-                  实时更新
-                </Typography>
+                >
+                  <Box
+                    sx={{
+                      width: 6,
+                      height: 6,
+                      bgcolor: 'success.main',
+                      boxShadow: (theme) => `0 0 0 3px ${alpha(theme.palette.success.main, 0.12)}`,
+                    }}
+                  />
+                  <Typography variant="caption" color="text.secondary">
+                    实时更新
+                  </Typography>
+                </Box>
               </Box>
-            </Box>
+            )}
 
             {tab === 0 && (
               <>
@@ -716,7 +735,7 @@ export default function TaskPage() {
                       projects={projects}
                       agents={agents}
                       taskStatus={task.status}
-                      onDetail={() => setTab(2)}
+                      onDetail={() => setTab(1)}
                     />
                   )}
                   <Box sx={{ mb: 2.5, mt: data?.workflow ? 0 : 0.5 }}>
@@ -816,7 +835,7 @@ export default function TaskPage() {
                                   sx={{
                                     p: 1.5,
                                     bgcolor: 'action.hover',
-                                    borderRadius: 1.5,
+                                    borderRadius: 1,
                                     whiteSpace: 'pre-wrap',
                                     wordBreak: 'break-word',
                                   }}
@@ -865,7 +884,7 @@ export default function TaskPage() {
                                   sx={{
                                     p: 1.5,
                                     bgcolor: 'action.selected',
-                                    borderRadius: 1.5,
+                                    borderRadius: 1,
                                     whiteSpace: 'pre-wrap',
                                     wordBreak: 'break-word',
                                   }}
@@ -931,7 +950,7 @@ export default function TaskPage() {
                                   <Typography
                                     variant="caption"
                                     color="text.secondary"
-                                    sx={{ flexGrow: 1, fontFamily: 'monospace' }}
+                                    sx={{ flexGrow: 1, fontFamily: MONO_FONT }}
                                   >
                                     {env?.payload?.kind || 'tool'}
                                   </Typography>
@@ -1345,7 +1364,7 @@ export default function TaskPage() {
                     </Typography>
                     <Typography
                       variant="caption"
-                      color="text.disabled"
+                      color="text.secondary"
                       sx={{ display: { xs: 'none', sm: 'block' }, flexShrink: 0 }}
                     >
                       Ctrl + Enter 发送
@@ -1360,7 +1379,7 @@ export default function TaskPage() {
                       pl: 1.5,
                       border: '1px solid',
                       borderColor: 'divider',
-                      borderRadius: 2,
+                      borderRadius: 1,
                       bgcolor: 'background.default',
                       transition: 'border-color .15s, box-shadow .15s',
                       '&:focus-within': {
@@ -1402,81 +1421,7 @@ export default function TaskPage() {
               </>
             )}
 
-            {tab === 1 && (
-              <Box sx={{ p: { xs: 2.5, md: 3.5 } }}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
-                  <Box sx={{ flexGrow: 1 }}>
-                    <Typography variant="subtitle1" sx={{ fontSize: 15 }}>
-                      任务内容
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      智能体执行时使用的完整需求与上下文
-                    </Typography>
-                  </Box>
-                  {task.content && (
-                    <Chip size="small" variant="outlined" label={`${task.content.length} 字`} />
-                  )}
-                </Box>
-                {task.content ? (
-                  <Paper
-                    elevation={0}
-                    sx={{
-                      p: { xs: 2, md: 3 },
-                      bgcolor: 'background.default',
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      borderRadius: 1.5,
-                      whiteSpace: 'pre-wrap',
-                    }}
-                  >
-                    <Markdown text={task.content} />
-                  </Paper>
-                ) : (
-                  <EmptyState
-                    title="还没有任务说明"
-                    desc="可在看板中编辑任务，补充需求背景、验收标准和相关上下文。"
-                  />
-                )}
-                <Divider sx={{ my: 3 }} />
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  display="block"
-                  sx={{ mb: 0.75 }}
-                >
-                  完整任务 ID
-                </Typography>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                  <Typography
-                    variant="body2"
-                    sx={{
-                      fontFamily: 'monospace',
-                      wordBreak: 'break-all',
-                      color: 'text.secondary',
-                    }}
-                  >
-                    {task.id}
-                  </Typography>
-                  <Tooltip title="复制任务 ID">
-                    <IconButton
-                      size="small"
-                      onClick={async () => {
-                        try {
-                          await navigator.clipboard.writeText(task.id)
-                          toast('任务 ID 已复制', 'success')
-                        } catch {
-                          toast('复制失败，请手动复制', 'error')
-                        }
-                      }}
-                    >
-                      <ContentCopyIcon sx={{ fontSize: 15 }} />
-                    </IconButton>
-                  </Tooltip>
-                </Box>
-              </Box>
-            )}
-
-            {tab === 2 && data?.workflow && (
+            {tab === 1 && data?.workflow && (
               <WorkflowFlowPanel
                 workflow={data.workflow}
                 runs={data.runs || []}
@@ -1505,11 +1450,13 @@ export default function TaskPage() {
               flexDirection: 'column',
               gap: 2,
               pb: 0.5,
+              order: -1,
               position: { xs: 'static', lg: 'sticky' },
               top: { lg: 24 },
               alignSelf: 'start',
               maxHeight: { lg: 'calc(100vh - 205px)' },
               overflowY: { xs: 'visible', lg: 'auto' },
+              pr: { lg: 0.5 },
             }}
           >
             <Paper
@@ -1519,11 +1466,73 @@ export default function TaskPage() {
                 bgcolor: 'background.paper',
                 border: '1px solid',
                 borderColor: 'divider',
-                borderRadius: 2,
+                borderRadius: 1,
+                flexShrink: 0,
+              }}
+            >
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
+                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+                  任务说明
+                </Typography>
+                {task.content && (
+                  <Chip size="small" variant="outlined" label={`${task.content.length} 字`} />
+                )}
+              </Box>
+              {task.content ? (
+                <Box sx={{ maxHeight: { lg: 260 }, overflowY: 'auto', pr: 0.5 }}>
+                  <Markdown text={task.content} />
+                </Box>
+              ) : (
+                <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.7 }}>
+                  还没有任务说明。可在看板中编辑，补充背景、约束和验收标准。
+                </Typography>
+              )}
+              <Divider sx={{ my: 1.5 }} />
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
+                任务 ID
+              </Typography>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <Typography
+                  sx={{
+                    flexGrow: 1,
+                    minWidth: 0,
+                    fontFamily: MONO_FONT,
+                    fontSize: 10.5,
+                    wordBreak: 'break-all',
+                    color: 'text.secondary',
+                  }}
+                >
+                  {task.id}
+                </Typography>
+                <Tooltip title="复制任务 ID">
+                  <IconButton
+                    size="small"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(task.id)
+                        toast('任务 ID 已复制', 'success')
+                      } catch {
+                        toast('复制失败，请手动复制', 'error')
+                      }
+                    }}
+                  >
+                    <ContentCopyIcon sx={{ fontSize: 14 }} />
+                  </IconButton>
+                </Tooltip>
+              </Box>
+            </Paper>
+            <Paper
+              elevation={0}
+              sx={{
+                p: 2.25,
+                bgcolor: 'background.paper',
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 1,
                 flexShrink: 0,
                 boxShadow: (theme) =>
                   task.status === 'review'
-                    ? `inset 3px 0 0 ${theme.palette.secondary.main}`
+                    ? `inset 2px 0 0 ${theme.palette.secondary.main}`
                     : 'none',
               }}
             >
@@ -1563,7 +1572,7 @@ export default function TaskPage() {
                 sx={{
                   p: 1.5,
                   mb: 1.75,
-                  borderRadius: 1.5,
+                  borderRadius: 1,
                   bgcolor: deliveryReady
                     ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.1 : 0.06)
                     : 'action.hover',
@@ -1732,19 +1741,16 @@ export default function TaskPage() {
                 bgcolor: 'background.paper',
                 border: '1px solid',
                 borderColor: 'divider',
-                borderRadius: 2,
+                borderRadius: 1,
                 flexShrink: 0,
+                display: { xs: 'none', lg: 'block' },
               }}
             >
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
                 <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
                   任务信息
                 </Typography>
-                <Typography
-                  variant="caption"
-                  color="text.disabled"
-                  sx={{ fontFamily: 'monospace' }}
-                >
+                <Typography variant="caption" color="text.secondary" sx={{ fontFamily: MONO_FONT }}>
                   v{task.version}
                 </Typography>
               </Box>
@@ -1774,132 +1780,6 @@ export default function TaskPage() {
                 <MetaRow k="创建时间" v={task.createdAt?.replace('T', ' ').slice(0, 16)} />
                 <MetaRow k="最近更新" v={task.updatedAt?.replace('T', ' ').slice(0, 16)} />
               </Box>
-            </Paper>
-
-            <Paper
-              elevation={0}
-              sx={{
-                p: 2.25,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 2,
-                flexShrink: 0,
-              }}
-            >
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.75 }}>
-                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
-                  运行记录
-                </Typography>
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  label={`${data?.runs.length || 0} 次`}
-                  sx={{ height: 21 }}
-                />
-              </Box>
-              <Box sx={{ display: 'grid', gap: 1, maxHeight: 300, overflowY: 'auto', pr: 0.25 }}>
-                {(data?.runs || []).map((r) => (
-                  <Box
-                    key={r.id}
-                    sx={{
-                      p: 1.25,
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      borderRadius: 1.25,
-                      bgcolor: 'background.default',
-                    }}
-                  >
-                    <Box
-                      sx={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 1,
-                      }}
-                    >
-                      <Typography
-                        variant="caption"
-                        fontWeight={650}
-                        sx={{
-                          minWidth: 0,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {r.stageKey || '任务执行'}
-                      </Typography>
-                      <Chip
-                        size="small"
-                        label={RUN_STATUS_META[r.status]?.label || r.status}
-                        color={
-                          r.status === 'finished'
-                            ? 'success'
-                            : r.status === 'running'
-                              ? 'primary'
-                              : ['failed', 'cancelled'].includes(r.status)
-                                ? 'error'
-                                : 'default'
-                        }
-                        sx={{ height: 20, fontSize: 10.5, flexShrink: 0 }}
-                      />
-                    </Box>
-                    <Typography
-                      variant="caption"
-                      color="text.secondary"
-                      display="block"
-                      sx={{ mt: 0.75 }}
-                    >
-                      {agents.find((a) => a.id === r.agentId)?.name || '智能体'} ·{' '}
-                      {r.nodeId === 'local' ? '本地节点' : '远程节点'}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      color="text.disabled"
-                      display="block"
-                      sx={{ mt: 0.25 }}
-                    >
-                      {r.startedAt?.replace('T', ' ').slice(5, 16)} · {r.turnCount} 轮
-                      {fmtDuration(r.startedAt, r.endedAt)
-                        ? ` · ${fmtDuration(r.startedAt, r.endedAt)}`
-                        : ''}
-                      {r.usageTokens > 0 ? ` · ${r.usageTokens} tokens` : ''}
-                      {r.retryCount > 0 ? ` · 重试 #${r.retryCount}` : ''}
-                    </Typography>
-                    {r.stopReason && (
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        display="block"
-                        sx={{ mt: 0.5 }}
-                      >
-                        {r.stopReason}
-                      </Typography>
-                    )}
-                    {r.acpSessionId && (
-                      <Tooltip title="ACP 会话 ID（CLI 子进程内的会话；重试时尝试续接）">
-                        <Typography
-                          variant="caption"
-                          color="text.disabled"
-                          display="block"
-                          sx={{ mt: 0.5, fontFamily: 'monospace', fontSize: 11 }}
-                        >
-                          会话{' '}
-                          {r.acpSessionId.length > 20
-                            ? `${r.acpSessionId.slice(0, 8)}…${r.acpSessionId.slice(-6)}`
-                            : r.acpSessionId}
-                        </Typography>
-                      </Tooltip>
-                    )}
-                  </Box>
-                ))}
-              </Box>
-              {(data?.runs || []).length === 0 && (
-                <Typography variant="body2" color="text.secondary">
-                  还没有运行记录
-                </Typography>
-              )}
             </Paper>
           </Box>
         </Box>
@@ -2007,7 +1887,7 @@ function TimelineRow({
             sx={{
               width: 26,
               height: 26,
-              borderRadius: '50%',
+              borderRadius: '2px',
               bgcolor: t.bg,
               color: t.color,
               display: 'grid',
@@ -2119,7 +1999,7 @@ function RunTimelineGroup({
             sx={{
               width: 26,
               height: 26,
-              borderRadius: '50%',
+              borderRadius: '2px',
               bgcolor: t.bg,
               color: t.color,
               display: 'grid',
@@ -2176,7 +2056,7 @@ function RunTimelineGroup({
             bgcolor: 'background.default',
             border: '1px solid',
             borderColor: 'divider',
-            borderRadius: 1.5,
+            borderRadius: 1,
           }}
         >
           <RunProcessBody items={entry.items} live={live} signal={signal} />
@@ -2396,7 +2276,7 @@ function RunThought({ text, live, signal }: { text: string; live: boolean; signa
           {preview}
         </Typography>
         {live && <CircularProgress size={9} />}
-        <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>
           {fmtChars(text.length)}
         </Typography>
         <ExpandMoreIcon
@@ -2446,7 +2326,7 @@ function RunOutputBlock({ text, live }: { text: string; live: boolean }) {
         </Typography>
         {live && <CircularProgress size={9} />}
       </Box>
-      <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
+      <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1 }}>
         <Markdown text={text} />
       </Paper>
     </Box>
@@ -2555,7 +2435,7 @@ function WorkflowStatusPanel({
         mb: 3,
         border: '1px solid',
         borderColor: 'divider',
-        borderRadius: 1.5,
+        borderRadius: 1,
         overflow: 'hidden',
         bgcolor: 'background.default',
       }}

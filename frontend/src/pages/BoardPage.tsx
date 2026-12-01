@@ -34,7 +34,6 @@ import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
 import SearchIcon from '@mui/icons-material/Search'
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft'
 import ChevronRightIcon from '@mui/icons-material/ChevronRight'
-import FlagIcon from '@mui/icons-material/Flag'
 import MergeIcon from '@mui/icons-material/Merge'
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
 import SmartToyIcon from '@mui/icons-material/SmartToy'
@@ -62,7 +61,7 @@ import {
   type TaskType,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { LANE_ACCENT } from '../theme'
+import { DISPLAY_FONT, LANE_ACCENT, MONO_FONT } from '../theme'
 import { PersonAvatar, useToast } from '../ui'
 
 const LANE_HINT: Record<string, { icon: React.ReactNode; text: string }> = {
@@ -120,70 +119,107 @@ function CardBody({
   const workflowName = task.workflowId
     ? workflows.find((w) => w.id === task.workflowId)?.name
     : undefined
-  const workflowLabel = task.workflowId
-    ? `${workflowName || '工作流'}${task.stageTotal ? ` · ${task.stageDone || 0}/${task.stageTotal}` : ''}`
-    : undefined
+  const workflowLabel = task.workflowId ? workflowName || '工作流' : undefined
   const projectName = task.projectId
     ? projects.find((p) => p.id === task.projectId)?.name
     : undefined
   const type = task.typeId ? types.find((t) => t.id === task.typeId) : undefined
-  const tags = parseJson<string[]>(task.tags, [])
   const running = task.status === 'in_progress' && task.lastRunStatus === 'running'
   return (
     <>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.6 }}>
+      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.5 }}>
         <Typography
-          variant="caption"
-          color="text.disabled"
-          sx={{ fontFamily: 'monospace', fontSize: 11 }}
+          color="text.secondary"
+          sx={{
+            fontFamily: MONO_FONT,
+            fontSize: 10,
+            letterSpacing: '0.02em',
+            flexShrink: 0,
+          }}
         >
           #{task.id.slice(0, 8)}
         </Typography>
         <Box sx={{ flexGrow: 1 }} />
-        {type && (
-          <Tooltip title={`任务类型：${type.name}`}>
-            <Chip
-              size="small"
-              icon={<CategoryIcon sx={{ fontSize: 12 }} />}
-              label={type.name}
-              variant="outlined"
+        {running && (
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, flexShrink: 0 }}>
+            <Box
               sx={{
-                maxWidth: 124,
-                '& .MuiChip-label': { overflow: 'hidden', textOverflow: 'ellipsis' },
+                width: 5,
+                height: 5,
+                bgcolor: 'primary.main',
+                animation: 'fuxPulse 1.8s ease-in-out infinite',
               }}
             />
-          </Tooltip>
+            <Typography sx={{ fontSize: 9.5, fontWeight: 700, color: 'primary.main' }}>
+              运行中
+            </Typography>
+          </Box>
         )}
         {task.priority > 0 && (
-          <Chip
-            size="small"
-            icon={<FlagIcon sx={{ fontSize: 12 }} />}
-            label={`P${task.priority}`}
-            color="warning"
-            variant="outlined"
-          />
+          <Typography
+            sx={{
+              fontSize: 9.5,
+              fontWeight: 700,
+              color: 'warning.main',
+              fontFamily: MONO_FONT,
+              flexShrink: 0,
+            }}
+          >
+            P{task.priority}
+          </Typography>
+        )}
+        {type && (
+          <Tooltip title={`任务类型：${type.name}`}>
+            <Box
+              sx={{
+                maxWidth: 96,
+                minWidth: 0,
+                flexShrink: 1,
+                px: 0.5,
+                height: 18,
+                display: 'flex',
+                alignItems: 'center',
+                border: '1px solid',
+                borderColor: 'divider',
+                color: 'text.secondary',
+                fontSize: 9.5,
+                overflow: 'hidden',
+                whiteSpace: 'nowrap',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {type.name}
+            </Box>
+          </Tooltip>
         )}
       </Box>
 
       <Typography
-        variant="body2"
-        fontWeight={650}
-        sx={{ wordBreak: 'break-word', lineHeight: 1.5 }}
+        sx={{
+          fontWeight: 600,
+          fontSize: 13,
+          wordBreak: 'break-word',
+          lineHeight: 1.45,
+          display: '-webkit-box',
+          WebkitLineClamp: 2,
+          WebkitBoxOrient: 'vertical',
+          overflow: 'hidden',
+        }}
       >
         {task.title}
       </Typography>
 
       {task.content && (
         <Typography
-          variant="caption"
           color="text.secondary"
           sx={{
-            mt: 0.5,
+            mt: 0.4,
             display: '-webkit-box',
-            WebkitLineClamp: 2,
+            WebkitLineClamp: 1,
             WebkitBoxOrient: 'vertical',
             overflow: 'hidden',
-            lineHeight: 1.55,
+            lineHeight: 1.5,
+            fontSize: 11,
             wordBreak: 'break-word',
           }}
         >
@@ -191,92 +227,26 @@ function CardBody({
         </Typography>
       )}
 
-      {(running || workflowLabel || task.prState || task.retryCount > 0) && (
-        <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 1, alignItems: 'center' }}>
-          {running && (
-            <Chip
-              size="small"
-              color="primary"
-              variant="filled"
-              label="运行中"
-              icon={
-                <Box
-                  sx={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: '50%',
-                    bgcolor: 'primary.main',
-                    ml: 1,
-                    animation: 'pulse 1.4s infinite',
-                    '@keyframes pulse': { '50%': { opacity: 0.3 } },
-                  }}
-                />
-              }
-            />
-          )}
-          {workflowLabel && (
-            <Chip
-              size="small"
-              icon={<AccountTreeIcon sx={{ fontSize: 12 }} />}
-              label={workflowLabel}
-              color="primary"
-              variant="outlined"
-            />
-          )}
-          {task.prState && (
-            <Chip
-              size="small"
-              icon={<MergeIcon sx={{ fontSize: 12 }} />}
-              label={
-                task.prState === 'merged'
-                  ? '已合并'
-                  : task.prState === 'local'
-                    ? '本地交付'
-                    : 'PR 待合并'
-              }
-              color={task.prState === 'merged' ? 'success' : 'default'}
-              variant="outlined"
-            />
-          )}
-          {task.retryCount > 0 && (
-            <Chip size="small" label={`重试 ${task.retryCount}`} variant="outlined" />
-          )}
-        </Box>
-      )}
-
-      {tags.length > 0 && (
-        <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap', mt: 1 }}>
-          {tags.map((t) => (
-            <Chip key={t} size="small" label={t} variant="outlined" />
-          ))}
-        </Box>
-      )}
-
       {task.status === 'blocked' && task.blockReason && (
-        <Box
+        <Typography
           sx={{
-            mt: 1.25,
-            px: 1.25,
-            py: 0.75,
-            borderRadius: 1.25,
-            bgcolor: (theme) =>
-              theme.palette.mode === 'dark' ? 'rgba(220,38,38,0.12)' : '#fef2f2',
+            mt: 0.75,
+            px: 0.75,
+            py: 0.4,
+            borderLeft: '2px solid',
+            borderColor: 'error.main',
+            bgcolor: (theme) => alpha(theme.palette.error.main, 0.06),
+            color: 'error.main',
+            fontSize: 10.5,
+            lineHeight: 1.45,
+            display: '-webkit-box',
+            WebkitLineClamp: 1,
+            WebkitBoxOrient: 'vertical',
+            overflow: 'hidden',
           }}
         >
-          <Typography
-            variant="caption"
-            sx={{
-              color: 'error.main',
-              display: '-webkit-box',
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: 'vertical',
-              overflow: 'hidden',
-              lineHeight: 1.45,
-            }}
-          >
-            {task.blockReason}
-          </Typography>
-        </Box>
+          {task.blockReason}
+        </Typography>
       )}
 
       <Box
@@ -285,8 +255,8 @@ function CardBody({
           alignItems: 'center',
           gap: 0.75,
           minWidth: 0,
-          mt: 1.25,
-          pt: 1.25,
+          mt: 0.9,
+          pt: 0.75,
           borderTop: '1px solid',
           borderColor: 'divider',
         }}
@@ -297,25 +267,67 @@ function CardBody({
               sx={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 0.5,
+                gap: 0.4,
                 minWidth: 0,
-                maxWidth: 130,
+                maxWidth: 118,
                 color: 'text.secondary',
               }}
             >
-              <FolderOutlinedIcon sx={{ fontSize: 14, flexShrink: 0 }} />
-              <Typography variant="caption" noWrap>
+              <FolderOutlinedIcon sx={{ fontSize: 12, flexShrink: 0 }} />
+              <Typography noWrap sx={{ fontSize: 10.5 }}>
                 {projectName}
               </Typography>
             </Box>
           </Tooltip>
         )}
         <Box sx={{ flexGrow: 1 }} />
+        {workflowLabel && (
+          <Tooltip title={workflowLabel}>
+            <Box
+              sx={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 0.3,
+                color: 'primary.main',
+                fontFamily: MONO_FONT,
+                fontSize: 9.5,
+              }}
+            >
+              <AccountTreeIcon sx={{ fontSize: 11 }} />
+              {task.stageTotal ? `${task.stageDone || 0}/${task.stageTotal}` : 'WF'}
+            </Box>
+          </Tooltip>
+        )}
+        {task.prState && (
+          <Tooltip
+            title={
+              task.prState === 'merged'
+                ? '交付已合并'
+                : task.prState === 'local'
+                  ? '本地交付'
+                  : 'PR 待合并'
+            }
+          >
+            <MergeIcon
+              sx={{
+                fontSize: 12,
+                color: task.prState === 'merged' ? 'success.main' : 'text.secondary',
+              }}
+            />
+          </Tooltip>
+        )}
+        {task.retryCount > 0 && (
+          <Tooltip title={`已重试 ${task.retryCount} 次`}>
+            <Typography sx={{ fontSize: 9.5, color: 'warning.main', fontFamily: MONO_FONT }}>
+              ↻{task.retryCount}
+            </Typography>
+          </Tooltip>
+        )}
         {(task.commentCount || 0) > 0 && (
           <Tooltip title={`${task.commentCount} 条评论`}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.3, color: 'text.secondary' }}>
-              <ChatBubbleOutlineIcon sx={{ fontSize: 13 }} />
-              <Typography variant="caption" sx={{ fontSize: 11 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, color: 'text.secondary' }}>
+              <ChatBubbleOutlineIcon sx={{ fontSize: 11 }} />
+              <Typography sx={{ fontSize: 9.5, fontFamily: MONO_FONT }}>
                 {task.commentCount}
               </Typography>
             </Box>
@@ -323,27 +335,18 @@ function CardBody({
         )}
         {(task.runCount || 0) > 0 && (
           <Tooltip title={`${task.runCount} 次运行`}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.3, color: 'text.secondary' }}>
-              <HistoryIcon sx={{ fontSize: 13 }} />
-              <Typography variant="caption" sx={{ fontSize: 11 }}>
-                {task.runCount}
-              </Typography>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, color: 'text.secondary' }}>
+              <HistoryIcon sx={{ fontSize: 11 }} />
+              <Typography sx={{ fontSize: 9.5, fontFamily: MONO_FONT }}>{task.runCount}</Typography>
             </Box>
           </Tooltip>
         )}
         {assignee && (
           <Tooltip title={assignee}>
-            <PersonAvatar name={assignee} size={20} />
+            <PersonAvatar name={assignee} size={18} />
           </Tooltip>
         )}
       </Box>
-      <Typography
-        variant="caption"
-        color="text.disabled"
-        sx={{ display: 'block', mt: 0.5, fontSize: 10.5 }}
-      >
-        更新于 {task.updatedAt?.replace('T', ' ').slice(5, 16)}
-      </Typography>
     </>
   )
 }
@@ -375,20 +378,21 @@ function TaskCardInner({
       role="button"
       tabIndex={0}
       sx={{
-        p: 1.75,
-        mb: 1.25,
+        p: 1.25,
+        mb: 0.9,
         cursor: 'grab',
         opacity: isDragging ? 0.35 : 1,
         bgcolor: 'background.paper',
         border: '1px solid',
-        borderColor: running ? 'primary.light' : 'divider',
-        borderRadius: 2,
-        boxShadow: running ? (theme) => `inset 3px 0 0 ${theme.palette.primary.main}` : 'none',
+        borderColor: running ? (theme) => alpha(theme.palette.primary.main, 0.55) : 'divider',
+        borderRadius: 1,
+        boxShadow: running ? (theme) => `inset 2px 0 0 ${theme.palette.primary.main}` : 'none',
         transition: 'transform .16s, border-color .16s, box-shadow .16s',
         '&:hover': {
           transform: 'translateY(-1px)',
-          borderColor: running ? 'primary.main' : '#aab4c3',
-          boxShadow: '0 5px 16px rgba(24,34,48,0.07)',
+          borderColor: (theme) =>
+            running ? theme.palette.primary.main : alpha(theme.palette.text.primary, 0.28),
+          boxShadow: '0 6px 18px rgba(10,11,8,0.07)',
         },
         '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 },
         '&:active': { cursor: 'grabbing' },
@@ -436,23 +440,43 @@ function LaneColumnInner({
     <Box
       ref={setNodeRef}
       sx={{
-        width: 300,
-        minWidth: 300,
+        width: 256,
+        minWidth: 256,
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        bgcolor: (theme) => (theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.025)' : '#f0f2f5'),
-        borderRadius: 2,
+        bgcolor: (theme) => (theme.palette.mode === 'dark' ? '#15160F' : '#EAE7DB'),
+        borderRadius: 1,
         border: '1px solid',
         borderColor:
-          dropState === 'ok' ? 'success.main' : dropState === 'bad' ? 'error.main' : 'transparent',
+          dropState === 'ok' ? 'success.main' : dropState === 'bad' ? 'error.main' : 'divider',
         transition: 'border-color .15s, background-color .15s',
         overflow: 'hidden',
       }}
     >
-      <Box sx={{ px: 1.75, py: 1.25, display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: accent, flexShrink: 0 }} />
-        <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+      <Box
+        sx={{
+          px: 1.25,
+          py: 1,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.75,
+          borderBottom: '1px solid',
+          borderColor: 'divider',
+          bgcolor: (theme) =>
+            theme.palette.mode === 'dark' ? 'rgba(255,255,255,0.018)' : 'rgba(255,255,255,0.35)',
+        }}
+      >
+        <Box
+          sx={{
+            width: 6,
+            height: 6,
+            flexShrink: 0,
+            bgcolor: accent,
+            ...(lane.kind === 'work' ? { animation: 'fuxPulse 2s ease-in-out infinite' } : {}),
+          }}
+        />
+        <Typography variant="subtitle2" sx={{ flexGrow: 1, fontSize: 12.5, fontWeight: 700 }}>
           {lane.name}
         </Typography>
         {lane.stageRole && (
@@ -471,28 +495,41 @@ function LaneColumnInner({
           </Tooltip>
         )}
         <Typography
-          variant="caption"
           sx={{
-            minWidth: 24,
-            py: 0.25,
-            textAlign: 'center',
-            borderRadius: 1,
+            minWidth: 22,
+            height: 22,
+            px: 0.5,
+            display: 'grid',
+            placeItems: 'center',
+            border: '1px solid',
+            borderColor: 'divider',
             color: 'text.secondary',
-            bgcolor: 'action.hover',
-            fontWeight: 650,
+            fontFamily: MONO_FONT,
+            fontSize: 10.5,
+            fontWeight: 600,
+            lineHeight: 1,
+            fontVariantNumeric: 'tabular-nums',
           }}
         >
           {tasks.length}
         </Typography>
         {['planning', 'ready'].includes(lane.kind) && (
           <Tooltip title="在此新建任务">
-            <IconButton size="small" onClick={onCreate}>
-              <AddIcon fontSize="small" />
+            <IconButton size="small" onClick={onCreate} sx={{ ml: -0.5 }}>
+              <AddIcon sx={{ fontSize: 16 }} />
             </IconButton>
           </Tooltip>
         )}
       </Box>
-      <Box sx={{ p: 1, overflowY: 'auto', flexGrow: 1 }}>
+      <Box
+        sx={{
+          p: 0.9,
+          overflowY: 'auto',
+          flexGrow: 1,
+          scrollbarWidth: 'thin',
+          scrollbarColor: (theme) => `${alpha(theme.palette.text.secondary, 0.28)} transparent`,
+        }}
+      >
         {tasks.map((t) => (
           <TaskCard
             key={t.id}
@@ -505,9 +542,9 @@ function LaneColumnInner({
           />
         ))}
         {tasks.length === 0 && (
-          <Box sx={{ textAlign: 'center', py: 4, px: 2, color: 'text.secondary' }}>
-            <Box sx={{ opacity: 0.4, mb: 1 }}>{hint?.icon}</Box>
-            <Typography variant="caption" display="block">
+          <Box sx={{ textAlign: 'center', py: 4.5, px: 2, color: 'text.secondary' }}>
+            <Box sx={{ opacity: 0.35, mb: 1, '& svg': { fontSize: 18 } }}>{hint?.icon}</Box>
+            <Typography sx={{ fontSize: 11, lineHeight: 1.6, color: 'text.secondary' }}>
               {hint?.text || '空'}
             </Typography>
           </Box>
@@ -560,13 +597,16 @@ function BoardScroller({ children, contentKey }: { children: ReactNode; contentK
         ref={ref}
         sx={{
           display: 'flex',
-          gap: 2,
-          px: { xs: 2, md: 3 },
-          pt: 2.5,
-          pb: 3,
+          gap: 1.5,
+          px: { xs: 1.5, md: 2 },
+          pt: 1.5,
+          pb: 2,
           overflowX: 'auto',
           flexGrow: 1,
           minHeight: 0,
+          backgroundImage: (theme) =>
+            `linear-gradient(to right, ${alpha(theme.palette.text.primary, 0.035)} 1px, transparent 1px), linear-gradient(to bottom, ${alpha(theme.palette.text.primary, 0.035)} 1px, transparent 1px)`,
+          backgroundSize: '24px 24px',
         }}
       >
         {children}
@@ -678,6 +718,13 @@ export default function BoardPage() {
     [tasks],
   )
 
+  const counters = [
+    { label: '全部', value: tasks.length, color: 'text.primary' },
+    { label: '进行中', value: stats.doing, color: 'primary.main' },
+    { label: '待审', value: stats.review, color: 'secondary.main' },
+    { label: '阻塞', value: stats.blocked, color: stats.blocked ? 'error.main' : 'text.secondary' },
+  ]
+
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['tasks', boardId] })
   }
@@ -727,76 +774,56 @@ export default function BoardPage() {
     <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column' }}>
       <Box
         sx={{
-          px: { xs: 2, md: 3 },
-          pt: 3,
+          px: { xs: 1.5, md: 2 },
+          py: 1.25,
           flexShrink: 0,
           bgcolor: 'background.paper',
           borderBottom: '1px solid',
           borderColor: 'divider',
         }}
       >
-        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 2, mb: 2.5 }}>
-          <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-            <Typography variant="h5">工作看板</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
-              规划、执行、审核与交付，一屏掌握团队进展
-            </Typography>
-          </Box>
-          <Button
-            variant="contained"
-            startIcon={<AddIcon />}
-            onClick={() => setCreateOpen(true)}
-            sx={{ flexShrink: 0 }}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.5, flexWrap: 'wrap' }}>
+          <Typography
+            variant="h5"
+            sx={{ fontSize: { xs: 20, md: 21 }, whiteSpace: 'nowrap', flexShrink: 0 }}
           >
-            新建任务
-          </Button>
-        </Box>
-        <Box
-          sx={{
-            display: 'flex',
-            gap: 2,
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            py: 2,
-            borderTop: '1px solid',
-            borderColor: 'divider',
-          }}
-        >
+            工作看板
+          </Typography>
           <Box
             sx={{
-              display: 'flex',
+              display: { xs: 'none', sm: 'flex' },
               alignItems: 'center',
-              gap: { xs: 2, md: 3 },
-              width: { xs: '100%', lg: 'auto' },
-              flexWrap: 'wrap',
+              gap: 1.75,
+              minWidth: 0,
             }}
           >
-            {[
-              { label: '全部任务', value: tasks.length, color: '#697386' },
-              { label: '进行中', value: stats.doing, color: '#635bff' },
-              { label: '待审核', value: stats.review, color: '#875bf7' },
-              { label: '阻塞', value: stats.blocked, color: stats.blocked ? '#d85160' : '#a0a7b5' },
-            ].map((s) => (
-              <Box key={s.label} sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
-                <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: s.color }} />
-                <Typography variant="body2" color="text.secondary">
-                  {s.label}
-                </Typography>
-                <Typography variant="body2" fontWeight={750} sx={{ color: s.color }}>
-                  {s.value}
+            {counters.map((c) => (
+              <Box key={c.label} sx={{ display: 'flex', alignItems: 'baseline', gap: 0.5 }}>
+                <Typography sx={{ fontSize: 10.5, color: 'text.secondary' }}>{c.label}</Typography>
+                <Typography
+                  sx={{
+                    fontFamily: DISPLAY_FONT,
+                    fontSize: 15,
+                    fontWeight: 700,
+                    lineHeight: 1,
+                    fontVariantNumeric: 'tabular-nums',
+                    color: c.color,
+                  }}
+                >
+                  {c.value}
                 </Typography>
               </Box>
             ))}
           </Box>
           <Box sx={{ flexGrow: 1 }} />
-          <Box sx={{ display: 'flex', gap: 1, width: { xs: '100%', sm: 'auto' } }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
             <TextField
               select
               size="small"
               label="项目"
               value={filterProject}
               onChange={(e) => setFilterProject(e.target.value)}
-              sx={{ width: { xs: '42%', sm: 160 } }}
+              sx={{ width: 136, display: { xs: 'none', md: 'block' } }}
             >
               <MenuItem value="">全部项目</MenuItem>
               {projects.map((p) => (
@@ -807,23 +834,63 @@ export default function BoardPage() {
             </TextField>
             <TextField
               size="small"
-              placeholder="搜索任务…"
+              placeholder="搜索任务"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              sx={{ width: { xs: '58%', sm: 220 } }}
+              sx={{ width: { xs: 142, sm: 190 } }}
               slotProps={{
                 input: {
                   startAdornment: (
                     <InputAdornment position="start">
-                      <SearchIcon fontSize="small" />
+                      <SearchIcon sx={{ fontSize: 16 }} />
                     </InputAdornment>
                   ),
                 },
+                htmlInput: { 'aria-label': '搜索任务' },
               }}
             />
+            <Button
+              variant="contained"
+              startIcon={<AddIcon />}
+              onClick={() => setCreateOpen(true)}
+              sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+            >
+              新建任务
+            </Button>
           </Box>
         </Box>
+        <Box
+          sx={{
+            display: { xs: 'flex', sm: 'none' },
+            alignItems: 'center',
+            gap: 1.75,
+            mt: 1,
+            pt: 1,
+            borderTop: '1px solid',
+            borderColor: 'divider',
+            flexWrap: 'wrap',
+          }}
+        >
+          {counters.map((c) => (
+            <Box key={c.label} sx={{ display: 'flex', alignItems: 'baseline', gap: 0.5 }}>
+              <Typography sx={{ fontSize: 10, color: 'text.secondary' }}>{c.label}</Typography>
+              <Typography
+                sx={{
+                  fontFamily: DISPLAY_FONT,
+                  fontSize: 14,
+                  fontWeight: 700,
+                  lineHeight: 1,
+                  fontVariantNumeric: 'tabular-nums',
+                  color: c.color,
+                }}
+              >
+                {c.value}
+              </Typography>
+            </Box>
+          ))}
+        </Box>
       </Box>
+
       <DndContext
         sensors={sensors}
         onDragStart={onDragStart}
@@ -854,11 +921,12 @@ export default function BoardPage() {
           {activeTask && (
             <Paper
               sx={{
-                p: 1.75,
-                width: 288,
-                transform: 'rotate(1.5deg)',
-                boxShadow: '0 18px 48px rgba(29,36,58,0.22)',
-                borderRadius: 1.5,
+                p: 1.25,
+                width: 240,
+                transform: 'rotate(1.2deg)',
+                boxShadow: '0 18px 48px rgba(10,11,8,0.26)',
+                borderColor: 'primary.main',
+                borderRadius: 1,
                 cursor: 'grabbing',
               }}
             >
@@ -896,12 +964,13 @@ const scrollButtonSx = (side: 'left' | 'right') => ({
   top: '46%',
   transform: 'translateY(-50%)',
   zIndex: 3,
-  width: 36,
-  height: 36,
+  width: 32,
+  height: 32,
+  borderRadius: 1,
   bgcolor: 'background.paper',
   border: '1px solid',
   borderColor: 'divider',
-  boxShadow: '0 6px 18px rgba(24,34,48,0.16)',
+  boxShadow: '0 6px 18px rgba(10,11,8,0.14)',
   color: 'text.secondary',
   '&:hover': { bgcolor: 'background.paper', color: 'primary.main' },
 })
@@ -989,12 +1058,11 @@ function CreateTaskDialog({
       slotProps={{
         paper: {
           sx: {
-            borderRadius: 3,
+            borderRadius: 2,
             overflow: 'hidden',
             border: '1px solid',
             borderColor: 'divider',
-            boxShadow: (theme) =>
-              `0 24px 70px ${theme.palette.mode === 'dark' ? 'rgba(0,0,0,.45)' : 'rgba(24,34,48,.18)'}`,
+            boxShadow: '0 24px 70px rgba(10,11,8,0.26)',
           },
         },
       }}
@@ -1002,33 +1070,33 @@ function CreateTaskDialog({
       <Box
         sx={{
           px: { xs: 2.5, sm: 3 },
-          py: 2.25,
+          py: 2,
           display: 'flex',
           alignItems: 'center',
           gap: 1.5,
           borderBottom: '1px solid',
           borderColor: 'divider',
-          bgcolor: (theme) =>
-            alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.1 : 0.045),
+          bgcolor: 'background.paper',
         }}
       >
         <Box
           sx={{
-            width: 38,
-            height: 38,
-            borderRadius: 2,
+            width: 34,
+            height: 34,
+            borderRadius: 1,
             display: 'grid',
             placeItems: 'center',
             flexShrink: 0,
             color: 'primary.main',
-            bgcolor: 'background.paper',
-            boxShadow: '0 4px 12px rgba(37,99,235,.12)',
+            bgcolor: 'action.hover',
+            border: '1px solid',
+            borderColor: 'divider',
           }}
         >
-          <AddIcon fontSize="small" />
+          <AddIcon sx={{ fontSize: 18 }} />
         </Box>
         <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-          <Typography variant="h6" fontWeight={750}>
+          <Typography variant="h6" sx={{ fontSize: 18 }}>
             新建任务
           </Typography>
           <Typography variant="caption" color="text.secondary">
@@ -1053,14 +1121,15 @@ function CreateTaskDialog({
               sx={{
                 minWidth: 136,
                 p: 1.25,
-                borderRadius: 2,
+                borderRadius: 1,
                 cursor: 'pointer',
                 border: '1px solid',
                 borderColor: !typeId ? 'primary.main' : 'divider',
                 bgcolor: !typeId
-                  ? (theme) => alpha(theme.palette.primary.main, 0.08)
+                  ? (theme) => alpha(theme.palette.primary.main, 0.06)
                   : 'background.paper',
                 transition: 'border-color .15s, background-color .15s',
+                '&:hover': { borderColor: !typeId ? 'primary.main' : 'text.primary' },
               }}
             >
               <AddIcon fontSize="small" color={!typeId ? 'primary' : 'disabled'} />
@@ -1082,15 +1151,16 @@ function CreateTaskDialog({
                 sx={{
                   minWidth: 156,
                   p: 1.25,
-                  borderRadius: 2,
+                  borderRadius: 1,
                   cursor: 'pointer',
                   border: '1px solid',
                   borderColor: typeId === t.id ? 'primary.main' : 'divider',
                   bgcolor:
                     typeId === t.id
-                      ? (theme) => alpha(theme.palette.primary.main, 0.08)
+                      ? (theme) => alpha(theme.palette.primary.main, 0.06)
                       : 'background.paper',
                   transition: 'border-color .15s, background-color .15s',
+                  '&:hover': { borderColor: typeId === t.id ? 'primary.main' : 'text.primary' },
                 }}
               >
                 <CategoryIcon fontSize="small" color={typeId === t.id ? 'primary' : 'disabled'} />
@@ -1170,7 +1240,7 @@ function CreateTaskDialog({
             <Typography variant="overline" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
               执行上下文
             </Typography>
-            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 2, borderColor: 'divider' }}>
+            <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1, borderColor: 'divider' }}>
               <Stack spacing={1.5}>
                 <TextField
                   select
@@ -1233,20 +1303,28 @@ function CreateTaskDialog({
               sx={{
                 mt: 1.5,
                 p: 1.5,
-                borderRadius: 2,
-                bgcolor: (theme) =>
-                  alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.09 : 0.045),
+                borderRadius: 1,
+                bgcolor: 'background.default',
                 border: '1px solid',
-                borderColor: (theme) => alpha(theme.palette.primary.main, 0.16),
+                borderColor: 'divider',
+                borderLeft: '2px solid',
+                borderLeftColor: 'primary.main',
               }}
             >
               <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mb: 0.75 }}>
-                <AutoAwesomeIcon sx={{ fontSize: 15, color: 'primary.main' }} />
-                <Typography variant="caption" fontWeight={700} color="primary.main">
+                <AutoAwesomeIcon sx={{ fontSize: 14, color: 'primary.main' }} />
+                <Typography
+                  sx={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: 'primary.main',
+                    letterSpacing: '0.03em',
+                  }}
+                >
                   任务预览
                 </Typography>
               </Stack>
-              <Typography variant="body2" fontWeight={650} noWrap>
+              <Typography sx={{ fontSize: 13, fontWeight: 600 }} noWrap>
                 {previewTitle || '等待填写标题'}
               </Typography>
               {previewContent && (
@@ -1286,8 +1364,9 @@ function CreateTaskDialog({
               mx: { xs: 2.5, sm: 3 },
               mb: 2,
               p: 1.25,
-              borderRadius: 1.5,
-              bgcolor: (theme) => alpha(theme.palette.error.main, 0.08),
+              borderRadius: 1,
+              borderLeft: '2px solid',
+              bgcolor: (theme) => alpha(theme.palette.error.main, 0.07),
               color: 'error.main',
             }}
           >

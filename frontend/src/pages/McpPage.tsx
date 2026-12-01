@@ -25,7 +25,7 @@ import AddIcon from '@mui/icons-material/Add'
 import NetworkCheckIcon from '@mui/icons-material/NetworkCheck'
 import { get, post, del, type McpServer } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { DeleteButton } from '../ui'
+import { DeleteButton, PageHeader } from '../ui'
 
 export default function McpPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -85,21 +85,17 @@ export default function McpPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          MCP 服务
-        </Typography>
-        {isAdmin && (
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setOpen(true)}>
-            注册服务
-          </Button>
-        )}
-      </Box>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2 }}>
-        会话创建时经 ACP session/new 透传给 CLI（按 CLI 能力适配：OpenCode 支持 stdio/HTTP，不支持
-        SSE）。密钥加密存储，不回传明文。注册后，在「智能体」编辑弹窗的 MCP
-        授权中勾选即可对该智能体启用。
-      </Typography>
+      <PageHeader
+        title="MCP 服务"
+        desc="会话创建时经 ACP session/new 透传给 CLI；密钥加密存储，不回传明文。注册后在智能体的 MCP 授权中勾选启用。"
+        actions={
+          isAdmin && (
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setOpen(true)}>
+              注册服务
+            </Button>
+          )
+        }
+      />
       <Table size="small">
         <TableHead>
           <TableRow>

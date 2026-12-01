@@ -6,6 +6,7 @@ import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import LinkIcon from '@mui/icons-material/Link'
 import type { Agent, Project, WorkflowStage } from '../api'
+import { MONO_FONT } from '../theme'
 
 export const NODE_W = 216
 export const NODE_H = 104
@@ -403,7 +404,7 @@ export default function WorkflowCanvas({
                   width: NODE_W,
                   height: nodeH,
                   p: 1.5,
-                  borderRadius: 1.5,
+                  borderRadius: 1,
                   cursor: readonly ? 'pointer' : connectMode ? 'crosshair' : 'grab',
                   userSelect: 'none',
                   border: '2px solid',
@@ -414,7 +415,7 @@ export default function WorkflowCanvas({
                       : readonly && statusBorder
                         ? statusBorder
                         : 'divider',
-                  boxShadow: isSelected ? '0 6px 18px rgba(37,99,235,0.14)' : 'none',
+                  boxShadow: isSelected ? '0 4px 14px rgba(10,11,8,0.14)' : 'none',
                   bgcolor: status === 'running' ? 'action.selected' : 'background.paper',
                   ...(status === 'running'
                     ? {
@@ -458,7 +459,7 @@ export default function WorkflowCanvas({
                   color="text.secondary"
                   display="block"
                   noWrap
-                  sx={{ fontFamily: 'monospace' }}
+                  sx={{ fontFamily: MONO_FONT }}
                 >
                   {s.key}
                 </Typography>
@@ -500,7 +501,7 @@ export default function WorkflowCanvas({
                       sx={{ height: 20, fontSize: 10 }}
                     />
                   )}
-                  {s.maxRetries !== undefined && s.maxRetries !== 2 && (
+                  {s.maxRetries != null && s.maxRetries !== 2 && (
                     <Chip
                       size="small"
                       label={`重试 ${s.maxRetries}`}

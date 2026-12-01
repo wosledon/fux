@@ -27,7 +27,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import { get, post, del, type Member, type Invitation } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { useAuth } from '../auth'
-import { DeleteButton } from '../ui'
+import { DeleteButton, PageHeader } from '../ui'
 
 export default function MembersPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -81,23 +81,24 @@ export default function MembersPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          成员
-        </Typography>
-        {isAdmin && (
-          <Button
-            variant="contained"
-            startIcon={<PersonAddIcon />}
-            onClick={() => {
-              setOpen(true)
-              setCreated(null)
-            }}
-          >
-            邀请成员
-          </Button>
-        )}
-      </Box>
+      <PageHeader
+        title="成员"
+        desc="管理工作区成员与角色。角色决定谁可以修改配置、邀请他人和批准交付。"
+        actions={
+          isAdmin && (
+            <Button
+              variant="contained"
+              startIcon={<PersonAddIcon />}
+              onClick={() => {
+                setOpen(true)
+                setCreated(null)
+              }}
+            >
+              邀请成员
+            </Button>
+          )
+        }
+      />
       <Table size="small" sx={{ mb: 3 }}>
         <TableHead>
           <TableRow>

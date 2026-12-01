@@ -30,6 +30,7 @@ import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline'
 import { get, post, del, parseJson, type NodeInfo } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { DeleteButton, EmptyState, PageHeader, useToast } from '../ui'
+import { MONO_FONT } from '../theme'
 
 type Pairing = { code: string; joinCommand: string }
 
@@ -156,7 +157,7 @@ export default function NodesPage() {
         ].map((item) => (
           <Paper
             key={item.label}
-            sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}
+            sx={{ p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}
           >
             <Typography variant="caption" color="text.secondary">
               {item.label}
@@ -187,7 +188,7 @@ export default function NodesPage() {
       )}
 
       {nodes.length === 0 ? (
-        <Paper sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+        <Paper sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
           <EmptyState
             title="还没有执行节点"
             desc="添加一个远程 runtime，或在启动控制面后使用本地节点。"
@@ -230,7 +231,7 @@ export default function NodesPage() {
             return (
               <Card
                 key={n.id}
-                sx={{ borderRadius: 2, borderColor: !approved ? 'warning.main' : 'divider' }}
+                sx={{ borderRadius: 1, borderColor: !approved ? 'warning.main' : 'divider' }}
               >
                 <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
                   <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25 }}>
@@ -238,7 +239,7 @@ export default function NodesPage() {
                       sx={{
                         width: 38,
                         height: 38,
-                        borderRadius: 1.5,
+                        borderRadius: 1,
                         display: 'grid',
                         placeItems: 'center',
                         bgcolor: online ? 'action.selected' : 'action.hover',
@@ -259,7 +260,7 @@ export default function NodesPage() {
                       <Typography
                         variant="caption"
                         color="text.secondary"
-                        sx={{ fontFamily: 'monospace' }}
+                        sx={{ fontFamily: MONO_FONT }}
                       >
                         #{n.id.slice(0, 8)} · {local ? '控制面本地' : 'fux-runtime'}
                       </Typography>
@@ -278,7 +279,7 @@ export default function NodesPage() {
                       gap: 1,
                       mt: 2,
                       p: 1.25,
-                      borderRadius: 1.5,
+                      borderRadius: 1,
                       bgcolor: 'action.hover',
                     }}
                   >
@@ -390,7 +391,7 @@ export default function NodesPage() {
                       </Box>
                     ))}
                     {(n.runningRuns?.length || 0) === 0 && (
-                      <Typography variant="caption" color="text.disabled">
+                      <Typography variant="caption" color="text.secondary">
                         当前空闲
                       </Typography>
                     )}
@@ -432,7 +433,7 @@ export default function NodesPage() {
                       borderColor: 'divider',
                     }}
                   >
-                    <Typography variant="caption" color="text.disabled" sx={{ flexGrow: 1 }}>
+                    <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>
                       加入于 {n.createdAt?.replace('T', ' ').slice(0, 10)}
                     </Typography>
                     {isAdmin && !approved && (
@@ -519,7 +520,7 @@ export default function NodesPage() {
                           </IconButton>
                         </Tooltip>
                       ),
-                      sx: { fontFamily: 'monospace', fontSize: 13 },
+                      sx: { fontFamily: MONO_FONT, fontSize: 13 },
                     },
                   }}
                 />

@@ -1,16 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Box,
   Typography,
   Button,
-  Table,
-  TableHead,
-  TableRow,
-  TableCell,
-  TableBody,
-  Chip,
   Dialog,
   DialogTitle,
   DialogContent,
@@ -40,13 +34,16 @@ import {
   parseJson,
   type Agent,
   type CliEntry,
+  type CliDetectResult,
   type Skill,
   type McpServer,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { DeleteButton } from '../ui'
+import { DeleteButton, EmptyState, PageHeader } from '../ui'
+import { DISPLAY_FONT } from '../theme'
 
-const EFFORTS = ['minimal', 'low', 'medium', 'high']
+// 全档位兜底：读不到 ACP 档位时仍可选；运行时由 map_effort 按 CLI 能力适配
+const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 interface ModelChoice {
   id: string
@@ -90,6 +87,15 @@ export default function AgentsPage() {
     queryKey: ['mcps', wsId],
     queryFn: () => get<McpServer[]>(`/workspaces/${wsId}/mcp-servers`),
   })
+  const { data: detection } = useQuery({
+    queryKey: ['cli-detection', wsId],
+    queryFn: () => get<CliDetectResult>(`/cli-entries/detect?workspaceId=${wsId}`),
+  })
+  const availability = useMemo(() => {
+    const m = new Map<string, boolean>()
+    detection?.results.forEach((r) => m.set(r.entryId, r.available))
+    return m
+  }, [detection])
   const [editing, setEditing] = useState<Agent | 'new' | null>(null)
   const [err, setErr] = useState('')
 
@@ -106,91 +112,188 @@ export default function AgentsPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          智能体
-        </Typography>
-        {isAdmin && (
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing('new')}>
-            新建智能体
-          </Button>
-        )}
-      </Box>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2 }}>
-        一切智能体 = ACP CLI 绑定 + 模型 + 推理强度（无内置 loop）。首批支持 Codex / OpenCode / Pi /
-        Copilot CLI。
-      </Typography>
+      <PageHeader
+        title="智能体"
+        desc="一切智能体 = ACP CLI 绑定 + 模型 + 推理强度（无内置 loop）。支持 Codex / OpenCode / Pi / Copilot CLI / Qwen Code。"
+        actions={
+          isAdmin && (
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing('new')}>
+              新建智能体
+            </Button>
+          )
+        }
+      />
       {err && (
         <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErr('')}>
           {err}
         </Alert>
       )}
-      <Table size="small">
-        <TableHead>
-          <TableRow>
-            <TableCell>名称</TableCell>
-            <TableCell>CLI</TableCell>
-            <TableCell>模型</TableCell>
-            <TableCell>推理强度</TableCell>
-            <TableCell>审批策略</TableCell>
-            <TableCell>并发</TableCell>
-            <TableCell>暂停</TableCell>
-            <TableCell />
-          </TableRow>
-        </TableHead>
-        <TableBody>
-          {agents.map((a) => (
-            <TableRow key={a.id} hover>
-              <TableCell>{a.name}</TableCell>
-              <TableCell>
-                <Chip
-                  label={clis.find((c) => c.id === a.cliEntryId)?.name || a.cliEntryId}
-                  variant="outlined"
-                />
-              </TableCell>
-              <TableCell>{a.model || '默认'}</TableCell>
-              <TableCell>{a.reasoningEffort}</TableCell>
-              <TableCell>{POLICIES.find((p) => p.v === a.policy)?.label || a.policy}</TableCell>
-              <TableCell>{a.maxConcurrent}</TableCell>
-              <TableCell>
-                <Switch
-                  size="small"
-                  checked={a.paused === 1}
-                  disabled={!isAdmin}
-                  onChange={async (e) => {
-                    await post(`/agents/${a.id}/pause`, { paused: e.target.checked })
-                    invalidate()
+      {agents.length === 0 ? (
+        <Box sx={{ border: '1px dashed', borderColor: 'divider', borderRadius: 1 }}>
+          <EmptyState
+            title="还没有智能体"
+            desc="绑定一个 ACP CLI，设置模型与审批策略，它就会开始认领看板上的待办任务。"
+            action={
+              isAdmin ? (
+                <Button
+                  variant="contained"
+                  startIcon={<AddIcon />}
+                  onClick={() => setEditing('new')}
+                >
+                  新建智能体
+                </Button>
+              ) : undefined
+            }
+          />
+        </Box>
+      ) : (
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: {
+              xs: '1fr',
+              md: 'repeat(2, minmax(0, 1fr))',
+              lg: 'repeat(3, minmax(0, 1fr))',
+            },
+            gap: 2,
+          }}
+        >
+          {agents.map((a) => {
+            const cli = clis.find((c) => c.id === a.cliEntryId)
+            const available = availability.get(a.cliEntryId)
+            const cliState =
+              available === true ? 'CLI 可用' : available === false ? 'CLI 未检测到' : 'CLI 未检测'
+            const cliColor =
+              available === true
+                ? 'success.main'
+                : available === false
+                  ? 'error.main'
+                  : 'warning.main'
+            return (
+              <Box
+                key={a.id}
+                sx={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  bgcolor: 'background.paper',
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  borderRadius: 1,
+                  transition: 'border-color .15s',
+                  '&:hover': { borderColor: (theme) => theme.palette.text.primary },
+                }}
+              >
+                <Box sx={{ p: 2, display: 'flex', alignItems: 'flex-start', gap: 1.5 }}>
+                  <Box sx={{ position: 'relative', flexShrink: 0 }}>
+                    <Box
+                      sx={{
+                        width: 40,
+                        height: 40,
+                        display: 'grid',
+                        placeItems: 'center',
+                        border: '1px solid',
+                        borderColor: 'divider',
+                        bgcolor: 'action.hover',
+                        fontFamily: DISPLAY_FONT,
+                        fontSize: 17,
+                        fontWeight: 700,
+                      }}
+                    >
+                      {a.name.slice(0, 1)}
+                    </Box>
+                    <Box
+                      sx={{
+                        position: 'absolute',
+                        right: -2,
+                        bottom: -2,
+                        width: 8,
+                        height: 8,
+                        border: '2px solid',
+                        borderColor: 'background.paper',
+                        bgcolor: a.paused === 1 ? 'warning.main' : 'success.main',
+                      }}
+                    />
+                  </Box>
+                  <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                    <Typography variant="h6" noWrap sx={{ fontSize: 16 }}>
+                      {a.name}
+                    </Typography>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mt: 0.25 }}>
+                      <Box sx={{ width: 4, height: 4, bgcolor: cliColor, flexShrink: 0 }} />
+                      <Typography sx={{ fontSize: 10.5, color: 'text.secondary' }} noWrap>
+                        {cli?.name || '未绑定 CLI'} · {cliState}
+                      </Typography>
+                    </Box>
+                  </Box>
+                  <Tooltip title={a.paused === 1 ? '已暂停调度' : '正在参与调度'}>
+                    <Switch
+                      size="small"
+                      checked={a.paused === 1}
+                      disabled={!isAdmin}
+                      onChange={async (e) => {
+                        await post(`/agents/${a.id}/pause`, { paused: e.target.checked })
+                        invalidate()
+                      }}
+                    />
+                  </Tooltip>
+                </Box>
+
+                <Box
+                  sx={{
+                    px: 2,
+                    pb: 1.75,
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 1.25,
                   }}
-                />
-              </TableCell>
-              <TableCell align="right">
-                {isAdmin && (
-                  <>
-                    <Tooltip title="编辑">
-                      <IconButton size="small" onClick={() => setEditing(a)}>
-                        <EditIcon fontSize="small" />
-                      </IconButton>
-                    </Tooltip>
-                    <DeleteButton title="删除智能体" onDelete={() => del(`/agents/${a.id}`)} />
-                  </>
-                )}
-              </TableCell>
-            </TableRow>
-          ))}
-          {agents.length === 0 && (
-            <TableRow>
-              <TableCell colSpan={8}>
-                <Typography color="text.secondary">还没有智能体</Typography>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
+                >
+                  <AgentSpec label="模型" value={a.model || 'CLI 默认'} />
+                  <AgentSpec label="推理强度" value={a.reasoningEffort} />
+                  <AgentSpec
+                    label="审批策略"
+                    value={POLICIES.find((p) => p.v === a.policy)?.label || a.policy}
+                  />
+                  <AgentSpec label="并发上限" value={String(a.maxConcurrent)} />
+                </Box>
+
+                <Box
+                  sx={{
+                    px: 1.5,
+                    py: 1,
+                    mt: 'auto',
+                    borderTop: '1px solid',
+                    borderColor: 'divider',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 1,
+                  }}
+                >
+                  <Typography sx={{ fontSize: 10.5, color: 'text.secondary' }}>
+                    {a.skillIds?.length || 0} SKILL / {a.mcpServers?.length || 0} MCP
+                  </Typography>
+                  <Box sx={{ flexGrow: 1 }} />
+                  {isAdmin && (
+                    <>
+                      <Tooltip title="编辑">
+                        <IconButton size="small" onClick={() => setEditing(a)}>
+                          <EditIcon sx={{ fontSize: 16 }} />
+                        </IconButton>
+                      </Tooltip>
+                      <DeleteButton title="删除智能体" onDelete={() => del(`/agents/${a.id}`)} />
+                    </>
+                  )}
+                </Box>
+              </Box>
+            )
+          })}
+        </Box>
+      )}
       {editing && (
         <AgentDialog
           agent={editing === 'new' ? null : editing}
           wsId={wsId}
           clis={clis}
+          availability={availability}
           skills={skills}
           mcps={mcps}
           onClose={() => setEditing(null)}
@@ -204,10 +307,24 @@ export default function AgentsPage() {
   )
 }
 
+function AgentSpec({ label, value }: { label: string; value: string }) {
+  return (
+    <Box sx={{ minWidth: 0 }}>
+      <Typography sx={{ fontSize: 9.5, color: 'text.secondary', lineHeight: 1.4 }}>
+        {label}
+      </Typography>
+      <Typography sx={{ fontSize: 12, fontWeight: 600, mt: 0.25 }} noWrap>
+        {value}
+      </Typography>
+    </Box>
+  )
+}
+
 function AgentDialog({
   agent,
   wsId,
   clis,
+  availability,
   skills,
   mcps,
   onClose,
@@ -216,14 +333,19 @@ function AgentDialog({
   agent: Agent | null
   wsId: string
   clis: CliEntry[]
+  availability: Map<string, boolean>
   skills: Skill[]
   mcps: McpServer[]
   onClose: () => void
   onSaved: () => void
 }) {
   const nav = useNavigate()
+  const pickAvailable = () => clis.find((c) => availability.get(c.id))?.id
   const [name, setName] = useState(agent?.name || '')
-  const [cliEntryId, setCliEntryId] = useState(agent?.cliEntryId || clis[0]?.id || '')
+  const [cliEntryId, setCliEntryId] = useState(
+    agent?.cliEntryId || pickAvailable() || clis[0]?.id || '',
+  )
+  const [cliTouched, setCliTouched] = useState(false)
   const [model, setModel] = useState(agent?.model || '')
   const [effort, setEffort] = useState(agent?.reasoningEffort || 'medium')
   const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt || '')
@@ -237,36 +359,66 @@ function AgentDialog({
   const [efforts, setEfforts] = useState<ModelChoice[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsMsg, setModelsMsg] = useState('')
+  const [modelsErr, setModelsErr] = useState(false)
+  const [modelsOpen, setModelsOpen] = useState(false)
   const [err, setErr] = useState('')
+  const modelsReq = useRef(0)
+
+  // 探测结果到达后，在新建议模式下把默认 CLI 修正为第一个已安装的
+  useEffect(() => {
+    if (agent || cliTouched) return
+    if (cliEntryId && availability.get(cliEntryId) !== false) return
+    const pick = clis.find((c) => availability.get(c.id))?.id
+    if (pick) setCliEntryId(pick)
+  }, [agent, cliTouched, cliEntryId, clis, availability])
 
   const loadModels = async () => {
     if (!cliEntryId) return
+    const req = ++modelsReq.current
     setModelsLoading(true)
     setModelsMsg('')
+    setModelsErr(false)
+    setModelsOpen(false)
     try {
       const r = await post<ModelsProbe>(`/cli-entries/${cliEntryId}/models`)
+      if (req !== modelsReq.current) return
       if (r.available) {
-        const found = r.catalog?.models || []
+        const unique = (list: ModelChoice[]) => {
+          const seen = new Set<string>()
+          return list.filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)))
+        }
+        const found = unique(r.catalog?.models || [])
+        const foundEfforts = unique(r.catalog?.efforts || [])
         setModels(found)
-        setEfforts(r.catalog?.efforts || [])
+        setEfforts(foundEfforts)
         setModelsMsg(
           found.length > 0
-            ? `已从 ACP 读取 ${found.length} 个模型${r.catalog?.currentModelId ? `，当前默认 ${r.catalog.currentModelId}` : ''}`
+            ? `已从 ACP 读取 ${found.length} 个模型${foundEfforts.length > 0 ? `、${foundEfforts.length} 档推理强度` : ''}${r.catalog?.currentModelId ? `，当前默认 ${r.catalog.currentModelId}` : ''}`
             : '该 CLI 未声明模型列表，可继续手动填写',
         )
         if (!model && r.catalog?.currentModelId) setModel(r.catalog.currentModelId)
+        setModelsOpen(found.length > 0)
       } else {
         setModels([])
         setEfforts([])
-        setModelsMsg(r.error || '无法读取模型')
+        setModelsErr(true)
+        setModelsMsg(`${r.error || '无法读取模型'}。可到「CLI 接入」页检查该条目`)
       }
     } catch (e: any) {
-      setModelsMsg(e.message)
+      if (req !== modelsReq.current) return
+      setModelsErr(true)
+      setModelsMsg(`${e.message}。可到「CLI 接入」页检查该条目`)
     } finally {
-      setModelsLoading(false)
+      if (req === modelsReq.current) setModelsLoading(false)
     }
   }
-  const effortOptions = Array.from(new Set([...EFFORTS, ...efforts.map((e) => e.id)]))
+  // ACP 声明的推理强度优先，兜底档位补足；编辑时保留历史值避免下拉显示为空
+  const effortOptions = useMemo(() => {
+    const ids = Array.from(new Set([...efforts.map((e) => e.id), ...EFFORTS]))
+    if (agent?.reasoningEffort && !ids.includes(agent.reasoningEffort))
+      ids.unshift(agent.reasoningEffort)
+    return ids
+  }, [efforts, agent])
 
   const save = async () => {
     setErr('')
@@ -313,34 +465,46 @@ function AgentDialog({
               label="CLI 绑定 *"
               value={cliEntryId}
               onChange={(e) => {
+                setCliTouched(true)
                 setCliEntryId(e.target.value)
+                setModel('')
+                setEffort('medium')
                 setModels([])
                 setEfforts([])
                 setModelsMsg('')
+                setModelsErr(false)
+                setModelsOpen(false)
+                modelsReq.current++
+                setModelsLoading(false)
               }}
             >
               {clis.map((c) => (
                 <MenuItem key={c.id} value={c.id}>
-                  {c.name}（{c.command}）
+                  {c.name}（{c.command}
+                  {availability.get(c.id) === false ? '，未安装' : ''}）
                 </MenuItem>
               ))}
             </TextField>
-            <Box sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
+            <Box>
               <Autocomplete
                 fullWidth
                 freeSolo
                 size="small"
+                open={modelsOpen}
+                onOpen={() => setModelsOpen(true)}
+                onClose={() => setModelsOpen(false)}
                 options={models.map((m) => m.id)}
                 value={model}
                 onChange={(_, v) => setModel(v || '')}
                 onInputChange={(_, v) => setModel(v)}
                 renderOption={({ key, ...props }, option) => {
                   const m = models.find((x) => x.id === option)
+                  const same = m?.name?.toLowerCase() === String(option).toLowerCase()
                   return (
                     <li key={key} {...props}>
                       <Box>
                         <Typography variant="body2">{m?.name || option}</Typography>
-                        {m?.name && m.name !== option && (
+                        {m?.name && !same && (
                           <Typography variant="caption" color="text.secondary" display="block">
                             {option}
                           </Typography>
@@ -354,30 +518,61 @@ function AgentDialog({
                     {...params}
                     label="模型"
                     placeholder="留空用 CLI 默认"
-                    helperText={modelsMsg || '可手动填写，或从 ACP 读取该 CLI 的模型列表'}
+                    error={modelsErr}
                   />
                 )}
               />
-              <Button
-                variant="outlined"
-                size="small"
-                onClick={() => void loadModels()}
-                disabled={modelsLoading || !cliEntryId}
-                startIcon={modelsLoading ? <CircularProgress size={14} /> : <RefreshIcon />}
-                sx={{ mt: 0.25, whiteSpace: 'nowrap' }}
-              >
-                {modelsLoading ? '读取中…' : '读取 ACP 模型'}
-              </Button>
+              <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1, mt: 0.75, pl: 1.75 }}>
+                <Typography
+                  sx={{
+                    flexGrow: 1,
+                    minWidth: 0,
+                    fontSize: 11,
+                    lineHeight: 1.5,
+                    color: modelsErr
+                      ? 'error.main'
+                      : models.length > 0
+                        ? 'success.main'
+                        : 'text.secondary',
+                  }}
+                >
+                  {modelsMsg || '可手动填写，或从 ACP 读取该 CLI 的模型列表'}
+                </Typography>
+                <Button
+                  size="small"
+                  variant="outlined"
+                  onClick={() => void loadModels()}
+                  disabled={modelsLoading || !cliEntryId}
+                  startIcon={
+                    modelsLoading ? (
+                      <CircularProgress size={13} />
+                    ) : (
+                      <RefreshIcon sx={{ fontSize: 15 }} />
+                    )
+                  }
+                  sx={{
+                    px: 0.75,
+                    minHeight: 26,
+                    flexShrink: 0,
+                    fontSize: 11.5,
+                    color: modelsErr ? 'error.main' : 'text.secondary',
+                    '&:hover': { color: 'primary.main' },
+                  }}
+                >
+                  {modelsLoading ? '读取中…' : '读取 ACP 模型'}
+                </Button>
+              </Box>
             </Box>
             <TextField
               select
               label="推理强度"
               value={effort}
               onChange={(e) => setEffort(e.target.value)}
+              helperText="全档位可选，读取 ACP 后按该 CLI 声明补全"
             >
               {effortOptions.map((x) => (
                 <MenuItem key={x} value={x}>
-                  {x}
+                  {efforts.find((e) => e.id === x)?.name || x}
                 </MenuItem>
               ))}
             </TextField>

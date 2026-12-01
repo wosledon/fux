@@ -20,7 +20,7 @@ import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
 import { get, post, patch, del, type Skill } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { DeleteButton } from '../ui'
+import { DeleteButton, PageHeader } from '../ui'
 
 export default function SkillsPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -44,20 +44,17 @@ export default function SkillsPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          SKILL 库
-        </Typography>
-        {isAdmin && (
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing('new')}>
-            导入 SKILL
-          </Button>
-        )}
-      </Box>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2 }}>
-        以 SKILL.md 为入口的能力包；在智能体上授权后，运行时写入会话工作目录 .fux/skills/
-        并在提示词中引用。
-      </Typography>
+      <PageHeader
+        title="SKILL 库"
+        desc="以 SKILL.md 为入口的能力包；在智能体上授权后，运行时写入会话工作目录并在提示词中引用。"
+        actions={
+          isAdmin && (
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing('new')}>
+              导入 SKILL
+            </Button>
+          )
+        }
+      />
       <Box
         sx={{
           display: 'grid',

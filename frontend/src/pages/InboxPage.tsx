@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Box, Button, Chip, IconButton, Paper, Tab, Tabs, Tooltip, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import InboxIcon from '@mui/icons-material/Inbox'
 import RateReviewIcon from '@mui/icons-material/RateReview'
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
@@ -16,10 +17,10 @@ import { EmptyState, PageHeader, useToast } from '../ui'
 import type { WsCtx } from './WorkspaceLayout'
 
 const KIND_META: Record<string, { label: string; color: string; icon: React.ReactNode }> = {
-  review: { label: '待审核', color: '#875bf7', icon: <RateReviewIcon /> },
-  blocked: { label: '任务阻塞', color: '#d85160', icon: <ErrorOutlineIcon /> },
-  merged: { label: '合并完成', color: '#249d70', icon: <MergeIcon /> },
-  archived: { label: '已归档', color: '#778195', icon: <ArchiveIcon /> },
+  review: { label: '待审核', color: '#3455C8', icon: <RateReviewIcon /> },
+  blocked: { label: '任务阻塞', color: '#C62828', icon: <ErrorOutlineIcon /> },
+  merged: { label: '合并完成', color: '#2E7D4F', icon: <MergeIcon /> },
+  archived: { label: '已归档', color: '#777466', icon: <ArchiveIcon /> },
 }
 
 function formatTime(value: string) {
@@ -110,35 +111,9 @@ export default function InboxPage() {
         />
 
         <Box sx={{ display: 'flex', alignItems: 'center', mb: 2.5, gap: 2 }}>
-          <Tabs
-            value={filter}
-            onChange={(_, v) => setFilter(v)}
-            sx={{
-              minHeight: 42,
-              p: 0.5,
-              bgcolor: 'action.hover',
-              borderRadius: 1.5,
-              '& .MuiTabs-indicator': {
-                height: '100%',
-                borderRadius: 1.25,
-                bgcolor: 'background.paper',
-                boxShadow: '0 1px 4px rgba(24,34,48,0.1)',
-              },
-              '& .MuiTab-root': { zIndex: 1 },
-            }}
-          >
-            <Tab
-              value="all"
-              label={`全部消息 ${items.length}`}
-              disableRipple
-              sx={{ minHeight: 34, py: 0, px: 2, '&.Mui-selected': { color: 'text.primary' } }}
-            />
-            <Tab
-              value="unread"
-              label={`未读 ${unread}`}
-              disableRipple
-              sx={{ minHeight: 34, py: 0, px: 2, '&.Mui-selected': { color: 'text.primary' } }}
-            />
+          <Tabs value={filter} onChange={(_, v) => setFilter(v)} sx={{ minHeight: 40 }}>
+            <Tab value="all" label={`全部消息 ${items.length}`} disableRipple />
+            <Tab value="unread" label={`未读 ${unread}`} disableRipple />
           </Tabs>
           <Box sx={{ flexGrow: 1 }} />
           {unread > 0 && <Chip size="small" color="primary" label={`${unread} 条待处理`} />}
@@ -146,9 +121,10 @@ export default function InboxPage() {
 
         <Paper
           sx={{
-            borderRadius: 1.25,
+            borderRadius: 1,
             overflow: 'hidden',
-            boxShadow: '0 1px 4px rgba(29,36,58,0.05)',
+            border: '1px solid',
+            borderColor: 'divider',
           }}
         >
           {isLoading ? (
@@ -170,7 +146,7 @@ export default function InboxPage() {
               const n = item.notification
               const meta = KIND_META[n.kind] || {
                 label: '任务动态',
-                color: '#635bff',
+                color: '#6D6B5F',
                 icon: <NotificationsNoneIcon />,
               }
               return (
@@ -192,7 +168,9 @@ export default function InboxPage() {
                     p: 2.25,
                     position: 'relative',
                     cursor: n.taskId ? 'pointer' : 'default',
-                    bgcolor: item.read ? 'transparent' : '#f6f4ff',
+                    bgcolor: item.read
+                      ? 'transparent'
+                      : (theme) => alpha(theme.palette.primary.main, 0.045),
                     borderBottom: index < filtered.length - 1 ? '1px solid' : 0,
                     borderColor: 'divider',
                     transition: 'background-color .15s',
@@ -209,12 +187,14 @@ export default function InboxPage() {
                       sx={{
                         width: 40,
                         height: 40,
-                        borderRadius: 1.25,
+                        borderRadius: 1,
                         display: 'grid',
                         placeItems: 'center',
-                        bgcolor: `${meta.color}14`,
+                        bgcolor: alpha(meta.color, 0.08),
+                        border: '1px solid',
+                        borderColor: alpha(meta.color, 0.2),
                         color: meta.color,
-                        '& svg': { fontSize: 21 },
+                        '& svg': { fontSize: 20 },
                       }}
                     >
                       {meta.icon}
@@ -223,13 +203,12 @@ export default function InboxPage() {
                       <Box
                         sx={{
                           position: 'absolute',
-                          width: 8,
-                          height: 8,
-                          borderRadius: '50%',
+                          width: 7,
+                          height: 7,
                           bgcolor: 'primary.main',
                           top: -2,
                           right: -2,
-                          boxShadow: '0 0 0 3px #ffffff',
+                          boxShadow: (theme) => `0 0 0 3px ${theme.palette.background.paper}`,
                         }}
                       />
                     )}

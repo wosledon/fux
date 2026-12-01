@@ -35,7 +35,7 @@ import {
   type CopilotImportResult,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { DeleteButton } from '../ui'
+import { DeleteButton, PageHeader } from '../ui'
 
 export default function ProjectsPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -148,20 +148,17 @@ export default function ProjectsPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          项目
-        </Typography>
-        {isAdmin && (
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setOpen(true)}>
-            添加项目
-          </Button>
-        )}
-      </Box>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2 }}>
-        支持 git 仓库（任意 remote）与本地目录。git 认证/代理由用户在执行节点本地配置，Fux 只调用
-        git CLI。任务在独立分支 fux/task-&lt;id&gt; 的 worktree 中执行。
-      </Typography>
+      <PageHeader
+        title="项目"
+        desc="支持 git 仓库与本地目录。git 认证由用户在执行节点本地配置，Fux 只调用 git CLI；任务在独立分支的 worktree 中执行。"
+        actions={
+          isAdmin && (
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setOpen(true)}>
+              添加项目
+            </Button>
+          )
+        }
+      />
       <Table size="small">
         <TableHead>
           <TableRow>
@@ -233,7 +230,7 @@ export default function ProjectsPage() {
       </Table>
 
       {instructions.length > 0 && (
-        <Box sx={{ mt: 3, p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+        <Box sx={{ mt: 3, p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
           <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
             已导入 Copilot 指令（{instructions.length}）
           </Typography>

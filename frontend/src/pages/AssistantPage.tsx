@@ -32,7 +32,6 @@ import InsightsOutlinedIcon from '@mui/icons-material/InsightsOutlined'
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
 import TaskAltIcon from '@mui/icons-material/TaskAlt'
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline'
-import ArrowForwardIcon from '@mui/icons-material/ArrowForward'
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
 import PsychologyOutlinedIcon from '@mui/icons-material/PsychologyOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
@@ -559,9 +558,13 @@ export default function AssistantPage() {
                             maxWidth: { xs: '88%', md: '72%' },
                             px: 2,
                             py: 1.25,
-                            borderRadius: '16px 16px 4px 16px',
-                            bgcolor: 'primary.main',
-                            color: 'primary.contrastText',
+                            borderRadius: 1,
+                            bgcolor: 'background.default',
+                            color: 'text.primary',
+                            border: '1px solid',
+                            borderColor: 'divider',
+                            borderLeft: '2px solid',
+                            borderLeftColor: 'primary.main',
                             fontSize: 14,
                             lineHeight: 1.7,
                             whiteSpace: 'pre-wrap',
@@ -591,7 +594,7 @@ export default function AssistantPage() {
                             Pilot
                           </Typography>
                           {m.createdAt && (
-                            <Typography variant="caption" color="text.disabled">
+                            <Typography variant="caption" color="text.secondary">
                               {m.createdAt.slice(11, 16)}
                             </Typography>
                           )}
@@ -684,7 +687,7 @@ export default function AssistantPage() {
                 gap: 0.75,
                 p: 0.75,
                 pl: 1,
-                borderRadius: '16px',
+                borderRadius: 1,
                 transition: 'border-color .15s, box-shadow .15s',
                 '&:focus-within': {
                   borderColor: 'primary.main',
@@ -816,15 +819,14 @@ export default function AssistantPage() {
             <Button
               key={s}
               size="small"
-              endIcon={<ArrowForwardIcon sx={{ fontSize: 13 }} />}
               onClick={() => void send(s)}
               disabled={busy || generating || !assistantAgent}
               sx={{
-                justifyContent: 'space-between',
+                justifyContent: 'flex-start',
                 textTransform: 'none',
                 color: 'text.primary',
                 bgcolor: 'action.hover',
-                borderRadius: 1.25,
+                borderRadius: 1,
                 px: 1.25,
                 py: 0.75,
               }}
@@ -890,17 +892,16 @@ function PilotMark({ size = 34 }: { size?: number }) {
       sx={{
         width: size,
         height: size,
-        borderRadius: `${Math.round(size * 0.3)}px`,
+        borderRadius: `${Math.max(2, Math.round(size * 0.1))}px`,
         flexShrink: 0,
         display: 'grid',
         placeItems: 'center',
-        color: 'primary.contrastText',
-        background: (theme) =>
-          `linear-gradient(135deg, ${theme.palette.primary.main}, ${theme.palette.secondary.main})`,
-        boxShadow: 1,
+        color: '#FF6B35',
+        bgcolor: '#171812',
+        border: '1px solid rgba(255,107,53,0.3)',
       }}
     >
-      <AutoAwesomeIcon sx={{ fontSize: Math.round(size * 0.5) }} />
+      <AutoAwesomeIcon sx={{ fontSize: Math.round(size * 0.46) }} />
     </Box>
   )
 }
@@ -943,7 +944,7 @@ function SessionList({
               key={s.id}
               selected={s.id === activeId}
               onClick={() => onOpen(s.id)}
-              sx={{ borderRadius: 1.25, mb: 0.25, pr: 0.5, alignItems: 'flex-start' }}
+              sx={{ borderRadius: 1, mb: 0.25, pr: 0.5, alignItems: 'flex-start' }}
             >
               <Box sx={{ minWidth: 0, flexGrow: 1 }}>
                 <Typography variant="body2" noWrap fontWeight={s.id === activeId ? 650 : 500}>
@@ -1052,7 +1053,7 @@ function AssistantSettingsDialog({
           )}
         </TextField>
         {agent ? (
-          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1.5 }}>
+          <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 1 }}>
             <Stack spacing={0.75}>
               {row('CLI', cli?.name || agent.cliEntryId)}
               {row('模型', agent.model || 'CLI 默认')}
@@ -1093,7 +1094,7 @@ function StatCard({ label, value, color }: { label: string; value: number; color
   return (
     <Paper
       elevation={0}
-      sx={{ p: 1.25, borderRadius: 1.25, border: '1px solid', borderColor: 'divider' }}
+      sx={{ p: 1.25, borderRadius: 1, border: '1px solid', borderColor: 'divider' }}
     >
       <Typography variant="h6" sx={{ color, lineHeight: 1.2 }}>
         {value}
@@ -1124,7 +1125,7 @@ function TaskRow({ task, onClick }: { task: Task; onClick: () => void }) {
         px: 1.25,
         py: 0.9,
         mb: 0.5,
-        borderRadius: 1.25,
+        borderRadius: 1,
         border: '1px solid',
         borderColor: 'divider',
         cursor: 'pointer',
@@ -1180,13 +1181,13 @@ function EmptyIntro({
         <PilotMark size={64} />
       </Box>
       <Typography
-        variant="overline"
-        color="primary.main"
-        sx={{ letterSpacing: '0.16em', fontWeight: 750 }}
+        variant="caption"
+        color="text.secondary"
+        sx={{ display: 'block', letterSpacing: '0.04em' }}
       >
-        FUX PILOT
+        工作区领航员
       </Typography>
-      <Typography variant="h5" fontWeight={750} sx={{ mt: 0.5 }}>
+      <Typography variant="h5" sx={{ mt: 0.5 }}>
         你好，{name}。今天想推进什么？
       </Typography>
       <Typography
@@ -1223,18 +1224,17 @@ function EmptyIntro({
             }}
             sx={{
               p: 2,
-              borderRadius: 1.5,
+              borderRadius: 1,
               border: '1px solid',
               borderColor: 'divider',
               textAlign: 'left',
               cursor: enabled ? 'pointer' : 'default',
               opacity: enabled ? 1 : 0.55,
-              transition: 'border-color .15s, background-color .15s, transform .15s',
+              transition: 'border-color .15s, background-color .15s',
               '&:hover': enabled
                 ? {
-                    borderColor: 'primary.main',
+                    borderColor: 'text.primary',
                     bgcolor: 'action.hover',
-                    transform: 'translateY(-2px)',
                   }
                 : {},
             }}

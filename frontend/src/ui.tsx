@@ -15,9 +15,9 @@ import {
   IconButton,
   Tooltip,
 } from '@mui/material'
+import { alpha, useTheme } from '@mui/material/styles'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import BoltIcon from '@mui/icons-material/Bolt'
 import InboxIcon from '@mui/icons-material/Inbox'
 import DeleteIcon from '@mui/icons-material/Delete'
 import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined'
@@ -26,35 +26,50 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined'
 import TerminalIcon from '@mui/icons-material/Terminal'
 import SearchIcon from '@mui/icons-material/Search'
 import { STATUS_LABEL, type TaskStatus } from './api'
-import { STATUS_ACCENT } from './theme'
-import { alpha, useTheme } from '@mui/material/styles'
+import { BODY_FONT, DISPLAY_FONT, MONO_FONT, SIGNAL, STATUS_ACCENT } from './theme'
 
-export function Logo({ size = 30, inverted = false }: { size?: number; inverted?: boolean }) {
+/** 流动标：橙色票根上的三笔加速斜线。 */
+export function Logo({
+  size = 30,
+  inverted = false,
+  wordmark = true,
+}: {
+  size?: number
+  inverted?: boolean
+  wordmark?: boolean
+}) {
   return (
-    <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1.25 }}>
+    <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1.1 }}>
       <Box
-        sx={{
-          width: size,
-          height: size,
-          borderRadius: `${size / 3.2}px`,
-          display: 'grid',
-          placeItems: 'center',
-          bgcolor: 'primary.main',
-          flexShrink: 0,
-        }}
+        component="svg"
+        viewBox="0 0 28 28"
+        width={size}
+        height={size}
+        aria-hidden
+        sx={{ display: 'block', flexShrink: 0, borderRadius: '2px' }}
       >
-        <BoltIcon sx={{ fontSize: size * 0.6, color: '#fff' }} />
+        <rect width="28" height="28" rx="2" fill={SIGNAL} />
+        <path
+          d="M8.2 15.2 L12 7.6 M13.2 21 L17.6 7 M18.8 21 L23.2 7"
+          stroke="#171913"
+          strokeWidth="2.7"
+          strokeLinecap="butt"
+        />
       </Box>
-      <Typography
-        sx={{
-          fontWeight: 750,
-          fontSize: size * 0.68,
-          letterSpacing: '-0.035em',
-          color: inverted ? '#ffffff' : 'text.primary',
-        }}
-      >
-        Fux
-      </Typography>
+      {wordmark && (
+        <Typography
+          sx={{
+            fontFamily: DISPLAY_FONT,
+            fontWeight: 700,
+            fontSize: size * 0.66,
+            lineHeight: 1,
+            letterSpacing: '-0.045em',
+            color: inverted ? '#F4F1E6' : 'text.primary',
+          }}
+        >
+          Fux
+        </Typography>
+      )}
     </Box>
   )
 }
@@ -63,31 +78,52 @@ export function PageHeader({
   title,
   desc,
   actions,
+  rule = true,
 }: {
   title: string
   desc?: string
   actions?: ReactNode
+  rule?: boolean
 }) {
   return (
     <Box
+      component="header"
       sx={{
         display: 'flex',
-        alignItems: { xs: 'stretch', sm: 'flex-start' },
+        alignItems: { xs: 'stretch', sm: 'flex-end' },
         flexDirection: { xs: 'column', sm: 'row' },
         gap: 2,
         mb: 3,
+        pb: rule ? 2.25 : 0,
+        borderBottom: rule ? '1px solid' : 'none',
+        borderColor: 'divider',
       }}
     >
       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-        <Typography variant="h5">{title}</Typography>
+        <Typography variant="h4" sx={{ fontSize: { xs: 23, md: 27 } }}>
+          {title}
+        </Typography>
         {desc && (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, maxWidth: 720 }}>
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ mt: 0.75, maxWidth: 720, lineHeight: 1.7 }}
+          >
             {desc}
           </Typography>
         )}
       </Box>
       {actions && (
-        <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', flexShrink: 0, pt: { sm: 0.25 } }}>
+        <Box
+          sx={{
+            display: 'flex',
+            gap: 1,
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            flexShrink: 0,
+            pb: { sm: 0.25 },
+          }}
+        >
           {actions}
         </Box>
       )}
@@ -107,20 +143,20 @@ export function EmptyState({
   action?: ReactNode
 }) {
   return (
-    <Box sx={{ textAlign: 'center', py: 7, px: 3 }}>
+    <Box sx={{ textAlign: 'center', py: 8, px: 3 }}>
       <Box
         sx={{
-          width: 58,
-          height: 58,
-          borderRadius: 2,
+          width: 46,
+          height: 46,
           display: 'grid',
           placeItems: 'center',
           mx: 'auto',
           mb: 2,
+          border: '1px dashed',
+          borderColor: 'divider',
+          borderRadius: 1,
           color: 'text.secondary',
-          bgcolor: 'action.hover',
-          border: 'none',
-          '& svg': { fontSize: 28 },
+          '& svg': { fontSize: 21 },
         }}
       >
         {icon || <InboxIcon />}
@@ -132,7 +168,7 @@ export function EmptyState({
         <Typography
           variant="body2"
           color="text.secondary"
-          sx={{ mt: 0.75, mb: 2.5, maxWidth: 420, mx: 'auto' }}
+          sx={{ mt: 0.75, mb: 2.5, maxWidth: 430, mx: 'auto', lineHeight: 1.7 }}
         >
           {desc}
         </Typography>
@@ -144,19 +180,23 @@ export function EmptyState({
 
 const HUES = [210, 260, 320, 20, 150, 180, 45, 285]
 export function PersonAvatar({ name, size = 26 }: { name?: string; size?: number }) {
+  const theme = useTheme()
   const n = name || '?'
   let h = 0
   for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 997
   const hue = HUES[h % HUES.length]
+  const light = theme.palette.mode === 'light'
   return (
     <MuiAvatar
       sx={{
         width: size,
         height: size,
         fontSize: size * 0.42,
-        fontWeight: 750,
-        bgcolor: `hsl(${hue} 68% 91%)`,
-        color: `hsl(${hue} 44% 38%)`,
+        fontWeight: 700,
+        borderRadius: `${Math.max(2, Math.round(size * 0.12))}px`,
+        bgcolor: light ? `hsl(${hue} 36% 88%)` : `hsl(${hue} 26% 22%)`,
+        color: light ? `hsl(${hue} 42% 30%)` : `hsl(${hue} 58% 76%)`,
+        fontFamily: BODY_FONT,
       }}
     >
       {n.slice(0, 1).toUpperCase()}
@@ -166,10 +206,9 @@ export function PersonAvatar({ name, size = 26 }: { name?: string; size?: number
 
 export function StatusChip({ status }: { status: TaskStatus }) {
   const theme = useTheme()
-  const lightColor = STATUS_ACCENT[status] || '#718096'
   const c =
     theme.palette.mode === 'light'
-      ? lightColor
+      ? STATUS_ACCENT[status] || '#777466'
       : {
           planning: theme.palette.text.secondary,
           ready: theme.palette.info.main,
@@ -184,12 +223,24 @@ export function StatusChip({ status }: { status: TaskStatus }) {
     <Chip
       size="small"
       label={STATUS_LABEL[status] || status}
+      icon={
+        <Box
+          sx={{
+            width: 5,
+            height: 5,
+            bgcolor: c,
+            display: 'inline-block',
+            flexShrink: 0,
+          }}
+        />
+      }
       sx={{
-        bgcolor: alpha(c, theme.palette.mode === 'dark' ? 0.16 : 0.09),
+        bgcolor: alpha(c, theme.palette.mode === 'dark' ? 0.13 : 0.07),
         color: c,
-        border: 'none',
-        fontWeight: 650,
-        px: 0.5,
+        border: `1px solid ${alpha(c, 0.3)}`,
+        fontWeight: 600,
+        '& .MuiChip-icon': { marginLeft: '7px', marginRight: '-3px' },
+        '& .MuiChip-label': { paddingLeft: '6px', paddingRight: '7px' },
       }}
     />
   )
@@ -216,13 +267,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         open={!!toast}
         autoHideDuration={4200}
         onClose={() => setToast(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
       >
         <Alert
           severity={toast?.severity || 'info'}
           onClose={() => setToast(null)}
-          variant="filled"
-          sx={{ boxShadow: 6 }}
+          variant="outlined"
+          sx={{
+            bgcolor: 'background.paper',
+            borderColor: 'divider',
+            color: 'text.primary',
+            borderRadius: 1,
+            boxShadow: '0 12px 34px rgba(10,11,8,0.18)',
+            '& .MuiAlert-icon': { fontSize: 19 },
+          }}
         >
           {toast?.msg}
         </Alert>
@@ -330,7 +388,14 @@ export function Markdown({ text }: { text: string }) {
         '& > :first-of-type': { mt: 0 },
         '& > :last-child': { mb: 0 },
         '& p': { my: 1 },
-        '& h1, & h2, & h3, & h4': { fontWeight: 700, mt: 2, mb: 1, lineHeight: 1.4 },
+        '& h1, & h2, & h3, & h4': {
+          fontFamily: DISPLAY_FONT,
+          fontWeight: 700,
+          mt: 2,
+          mb: 1,
+          lineHeight: 1.4,
+          letterSpacing: '-0.015em',
+        },
         '& h1': { fontSize: 22 },
         '& h2': { fontSize: 18 },
         '& h3': { fontSize: 16 },
@@ -339,8 +404,8 @@ export function Markdown({ text }: { text: string }) {
         '& li': { my: 0.35 },
         '& li > p': { my: 0.25 },
         '& blockquote': {
-          borderLeft: '3px solid',
-          borderColor: 'divider',
+          borderLeft: '2px solid',
+          borderColor: 'primary.main',
           pl: 1.5,
           color: 'text.secondary',
           my: 1,
@@ -348,8 +413,9 @@ export function Markdown({ text }: { text: string }) {
         },
         '& a': {
           color: 'primary.main',
-          textDecoration: 'none',
-          '&:hover': { textDecoration: 'underline' },
+          textDecoration: 'underline',
+          textUnderlineOffset: 2,
+          textDecorationThickness: 1,
         },
         '& hr': { border: 0, borderTop: '1px solid', borderColor: 'divider', my: 2 },
         '& table': {
@@ -373,12 +439,13 @@ export function Markdown({ text }: { text: string }) {
           py: 0.1,
           borderRadius: 0.5,
           bgcolor: 'action.hover',
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontFamily: MONO_FONT,
           fontSize: '0.92em',
         },
         '& pre': {
-          bgcolor: '#0f172a',
-          color: '#e2e8f0',
+          bgcolor: '#14150F',
+          color: '#E9E5D8',
+          border: '1px solid #2E2F25',
           p: 1.5,
           borderRadius: 1,
           overflowX: 'auto',
@@ -390,7 +457,7 @@ export function Markdown({ text }: { text: string }) {
           color: 'inherit',
           p: 0,
           fontSize: 12.5,
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontFamily: MONO_FONT,
         },
       }}
     >
@@ -502,15 +569,14 @@ export function ToolRow({ tool }: { tool: ToolCallView }) {
           overflow: 'hidden',
           textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
+          fontFamily: MONO_FONT,
+          fontSize: 11,
         }}
       >
         {label}
       </Typography>
-      <Box
-        component="span"
-        sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: color, flexShrink: 0 }}
-      />
-      <Typography variant="caption" sx={{ color, flexShrink: 0 }}>
+      <Box component="span" sx={{ width: 5, height: 5, bgcolor: color, flexShrink: 0 }} />
+      <Typography variant="caption" sx={{ color, flexShrink: 0, fontSize: 11 }}>
         {TOOL_STATUS[tool.status] || tool.status}
       </Typography>
     </Box>

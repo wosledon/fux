@@ -3,7 +3,6 @@ import { useOutletContext } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Box,
-  Typography,
   Button,
   Table,
   TableHead,
@@ -23,7 +22,7 @@ import AddIcon from '@mui/icons-material/Add'
 import EditIcon from '@mui/icons-material/Edit'
 import { get, post, patch, del, type TaskType } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { DeleteButton } from '../ui'
+import { DeleteButton, PageHeader } from '../ui'
 
 export default function TaskTypesPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -47,19 +46,17 @@ export default function TaskTypesPage() {
         mx: 'auto',
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-        <Typography variant="h6" fontWeight={700} sx={{ flexGrow: 1 }}>
-          任务类型（模板）
-        </Typography>
-        {isAdmin && (
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing('new')}>
-            新建类型
-          </Button>
-        )}
-      </Box>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2 }}>
-        模板语法 {'{{变量名}}'}；建卡时填变量一键生成。在看板「新建任务」中选择类型即可快速建卡。
-      </Typography>
+      <PageHeader
+        title="任务类型"
+        desc="模板语法 {{变量名}}；建卡时填变量一键生成。在看板「新建任务」中选择类型即可快速建卡。"
+        actions={
+          isAdmin && (
+            <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEditing('new')}>
+              新建类型
+            </Button>
+          )
+        }
+      />
       <Table size="small">
         <TableHead>
           <TableRow>

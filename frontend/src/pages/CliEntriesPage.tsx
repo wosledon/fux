@@ -28,10 +28,10 @@ import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import ErrorOutlineIcon from '@mui/icons-material/ErrorOutline'
 import TerminalIcon from '@mui/icons-material/Terminal'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
-import { alpha } from '@mui/material/styles'
 import { get, post, del, parseJson, type CliEntry, type CliDetectResult } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { DeleteButton, EmptyState, PageHeader, useToast } from '../ui'
+import { MONO_FONT } from '../theme'
 
 type ProbeState =
   { state: 'probing' } | { state: 'ok'; path?: string } | { state: 'fail'; message: string }
@@ -162,9 +162,10 @@ export default function CliEntriesPage() {
           mb: 2.5,
           border: '1px solid',
           borderColor: 'divider',
-          borderRadius: 2,
-          background: (theme) =>
-            `linear-gradient(120deg, ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.12 : 0.055)}, ${theme.palette.background.paper} 58%)`,
+          borderRadius: 1,
+          bgcolor: 'background.paper',
+          borderLeft: '2px solid',
+          borderLeftColor: 'primary.main',
         }}
       >
         <Box
@@ -180,7 +181,7 @@ export default function CliEntriesPage() {
               sx={{
                 width: 46,
                 height: 46,
-                borderRadius: 2,
+                borderRadius: 1,
                 display: 'grid',
                 placeItems: 'center',
                 bgcolor: 'primary.main',
@@ -222,7 +223,7 @@ export default function CliEntriesPage() {
           ].map((item) => (
             <Box
               key={item.label}
-              sx={{ px: 1.5, py: 1.25, borderRadius: 1.5, bgcolor: 'action.hover' }}
+              sx={{ px: 1.5, py: 1.25, borderRadius: 1, bgcolor: 'action.hover' }}
             >
               <Typography variant="caption" color="text.secondary">
                 {item.label}
@@ -260,7 +261,7 @@ export default function CliEntriesPage() {
       </Alert>
 
       <Paper
-        sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 2, overflow: 'hidden' }}
+        sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1, overflow: 'hidden' }}
       >
         <Box
           sx={{
@@ -345,7 +346,7 @@ export default function CliEntriesPage() {
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap',
-                            fontFamily: 'monospace',
+                            fontFamily: MONO_FONT,
                             fontSize: 12.5,
                             color: 'text.secondary',
                           }}

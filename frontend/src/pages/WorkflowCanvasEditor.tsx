@@ -9,6 +9,7 @@ import LinkIcon from '@mui/icons-material/Link'
 import ZoomInIcon from '@mui/icons-material/ZoomIn'
 import ZoomOutIcon from '@mui/icons-material/ZoomOut'
 import type { Agent, Project, WorkflowStage } from '../api'
+import { MONO_FONT } from '../theme'
 import { NODE_H, NODE_W, autoLayout, reaches, stagePos } from './WorkflowCanvas'
 
 type Props = {
@@ -523,7 +524,7 @@ export default function WorkflowCanvasEditor({
                   width: NODE_W,
                   height: NODE_H,
                   p: 1.5,
-                  borderRadius: 1.5,
+                  borderRadius: 1,
                   userSelect: 'none',
                   touchAction: 'none',
                   cursor: connectMode ? 'crosshair' : 'grab',
@@ -536,7 +537,7 @@ export default function WorkflowCanvasEditor({
                         : s.kind === 'condition'
                           ? 'secondary.main'
                           : 'divider',
-                  boxShadow: isSelected ? '0 6px 18px rgba(37,99,235,0.14)' : 'none',
+                  boxShadow: isSelected ? '0 4px 14px rgba(10,11,8,0.14)' : 'none',
                   bgcolor: s.kind === 'condition' ? 'background.default' : 'background.paper',
                   '&:active': { cursor: connectMode ? 'crosshair' : 'grabbing' },
                 }}
@@ -559,7 +560,7 @@ export default function WorkflowCanvasEditor({
                   color="text.secondary"
                   display="block"
                   noWrap
-                  sx={{ fontFamily: 'monospace' }}
+                  sx={{ fontFamily: MONO_FONT }}
                 >
                   {s.key}
                 </Typography>
@@ -676,10 +677,10 @@ export default function WorkflowCanvasEditor({
             bgcolor: 'rgba(255,255,255,0.94)',
             border: '1px solid',
             borderColor: 'divider',
-            borderRadius: 1.5,
+            borderRadius: 1,
             px: 0.5,
             py: 0.25,
-            boxShadow: '0 2px 8px rgba(29,36,58,0.08)',
+            boxShadow: '0 2px 8px rgba(10,11,8,0.08)',
           }}
         >
           <Tooltip title="缩小">

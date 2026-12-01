@@ -129,7 +129,7 @@ export default function WorkflowEditorPage() {
     if (s.kind === 'condition' && s.condition?.op !== 'exists' && !s.condition?.right?.trim())
       issues.push(`逻辑节点「${s.name || s.key}」未配置比较值`)
     if (
-      s.maxRetries !== undefined &&
+      s.maxRetries != null &&
       (!Number.isInteger(s.maxRetries) || s.maxRetries < 0 || s.maxRetries > 5)
     ) {
       issues.push(`节点「${s.name || s.key}」重试次数必须在 0-5 之间`)

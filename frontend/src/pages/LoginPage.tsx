@@ -1,34 +1,127 @@
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
+  Alert,
   Box,
+  Button,
+  IconButton,
   Tab,
   Tabs,
   TextField,
-  Button,
-  Typography,
-  Alert,
-  Stack,
-  Chip,
-  IconButton,
   Tooltip,
+  Typography,
 } from '@mui/material'
-import ViewKanbanIcon from '@mui/icons-material/ViewKanban'
-import SmartToyIcon from '@mui/icons-material/SmartToy'
-import HubIcon from '@mui/icons-material/Hub'
-import ShieldIcon from '@mui/icons-material/Shield'
 import LightModeIcon from '@mui/icons-material/LightMode'
 import DarkModeIcon from '@mui/icons-material/DarkMode'
 import { useAuth } from '../auth'
 import { useColorMode } from '../ThemeModeProvider'
 import { Logo } from '../ui'
+import { DISPLAY_FONT, MONO_FONT, SIGNAL } from '../theme'
 
-const FEATURES = [
-  { icon: <ViewKanbanIcon />, t: '自驱动看板', d: '任务自动认领、流转、交付，全程可视' },
-  { icon: <SmartToyIcon />, t: '标准工作流', d: 'Codex / OpenCode / Pi / Copilot CLI 即插即用' },
-  { icon: <HubIcon />, t: '多节点执行', d: '另一台电脑装个 runtime 即可加入' },
-  { icon: <ShieldIcon />, t: '质量阀护航', d: '循环 / 停滞 / 中断自动熔断，PR/MR 强制审核' },
+const STATIONS = [
+  { label: '规划', detail: '定义目标', state: 'done' },
+  { label: '执行', detail: '智能体工作中', state: 'active' },
+  { label: '审核', detail: '等待你判断', state: 'idle' },
+  { label: '交付', detail: '合并即完成', state: 'idle' },
 ]
+
+function FlowSchematic() {
+  return (
+    <Box sx={{ mt: { lg: 7, xl: 8 }, maxWidth: 560 }}>
+      <Box
+        sx={{
+          position: 'relative',
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, 1fr)',
+          justifyItems: 'center',
+          pt: 0,
+        }}
+      >
+        <Box
+          sx={{
+            position: 'absolute',
+            left: '12.5%',
+            right: '12.5%',
+            top: 8,
+            height: '1px',
+            bgcolor: 'divider',
+          }}
+        />
+        <Box
+          sx={{
+            position: 'absolute',
+            left: '12.5%',
+            width: '25%',
+            top: 8,
+            height: '1px',
+            bgcolor: 'primary.main',
+            transformOrigin: 'left center',
+            animation: 'fuxTrace 1.2s cubic-bezier(.22,.8,.3,1) both',
+          }}
+        />
+        {STATIONS.map((s) => (
+          <Box
+            key={s.label}
+            sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}
+          >
+            <Box
+              sx={{
+                width: 17,
+                height: 17,
+                border: '1px solid',
+                borderColor: s.state === 'idle' ? 'divider' : 'primary.main',
+                bgcolor:
+                  s.state === 'done'
+                    ? 'text.primary'
+                    : s.state === 'active'
+                      ? 'primary.main'
+                      : 'background.default',
+                outline: '4px solid',
+                outlineColor: 'background.default',
+                position: 'relative',
+                zIndex: 1,
+                ...(s.state === 'active'
+                  ? { animation: 'fuxSignal 2.4s ease-in-out infinite' }
+                  : {}),
+              }}
+            />
+            <Typography sx={{ mt: 1.5, fontSize: 12.5, fontWeight: 600 }}>{s.label}</Typography>
+            <Typography
+              sx={{
+                mt: 0.25,
+                fontSize: 10.5,
+                color: s.state === 'active' ? 'primary.main' : 'text.secondary',
+              }}
+            >
+              {s.detail}
+            </Typography>
+          </Box>
+        ))}
+      </Box>
+      <Box
+        sx={{
+          mt: 3.5,
+          pt: 1.5,
+          borderTop: '1px solid',
+          borderColor: 'divider',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 1,
+          flexWrap: 'wrap',
+        }}
+      >
+        <Box sx={{ width: 5, height: 5, bgcolor: 'primary.main' }} />
+        <Typography sx={{ fontFamily: MONO_FONT, fontSize: 10.5, color: 'text.secondary' }}>
+          任务 #F27A 已由 Mira 认领
+        </Typography>
+        <Box sx={{ flexGrow: 1 }} />
+        <Typography sx={{ fontFamily: MONO_FONT, fontSize: 10.5, color: 'text.secondary' }}>
+          运行 14:32
+        </Typography>
+      </Box>
+    </Box>
+  )
+}
 
 export default function LoginPage() {
   const { login, register } = useAuth()
@@ -57,124 +150,136 @@ export default function LoginPage() {
   }
 
   return (
-    <Box sx={{ height: '100dvh', display: 'flex', bgcolor: 'background.paper' }}>
+    <Box
+      sx={{
+        minHeight: '100dvh',
+        display: 'flex',
+        bgcolor: 'background.default',
+      }}
+    >
       <Box
         sx={{
           flex: 1,
-          display: { xs: 'none', md: 'flex' },
+          display: { xs: 'none', lg: 'flex' },
           flexDirection: 'column',
-          justifyContent: 'center',
-          px: { md: 6, lg: 9 },
-          position: 'relative',
-          overflow: 'hidden',
-          bgcolor: '#151b28',
-          '&::before': {
-            content: '""',
-            position: 'absolute',
-            width: 620,
-            height: 620,
-            left: -220,
-            top: -240,
-            borderRadius: '50%',
-            background: 'radial-gradient(circle, rgba(37,99,235,0.25), transparent 68%)',
-          },
-          '&::after': {
-            content: '""',
-            position: 'absolute',
-            width: 520,
-            height: 520,
-            right: -180,
-            bottom: -260,
-            borderRadius: '50%',
-            background: 'radial-gradient(circle, rgba(56,189,248,0.10), transparent 70%)',
-          },
+          px: { lg: 7, xl: 11 },
+          py: 5,
+          minWidth: 0,
         }}
       >
-        <Box sx={{ position: 'relative', zIndex: 1, maxWidth: 540 }}>
-          <Logo size={38} inverted />
-          <Chip
-            label="AI-NATIVE WORKSPACE"
-            size="small"
-            sx={{
-              mt: 5,
-              color: '#a9c5ff',
-              bgcolor: 'rgba(96,165,250,0.10)',
-              border: '1px solid rgba(96,165,250,0.18)',
-              letterSpacing: '0.08em',
-              fontSize: 10,
-            }}
-          />
+        <Logo size={28} />
+        <Box sx={{ my: 'auto', maxWidth: 660, py: 6 }}>
           <Typography
-            variant="h4"
-            sx={{ mt: 2.5, mb: 2, maxWidth: 500, color: '#f5f7fb', fontSize: { md: 34, lg: 40 } }}
+            variant="h1"
+            sx={{ fontSize: { lg: 52, xl: 64 }, lineHeight: 1.04, letterSpacing: '-0.038em' }}
           >
-            让智能体工作流
+            把重复交给流程，
             <br />
-            替你推进每一张卡片
+            把判断留给你。
           </Typography>
-          <Typography sx={{ mb: 5, maxWidth: 460, color: '#9aa7b8', lineHeight: 1.8 }}>
-            人定义目标、评审结果；智能体认领任务、执行工作，并实时交付完整过程。
+          <Typography
+            sx={{
+              mt: 3,
+              maxWidth: 520,
+              color: 'text.secondary',
+              fontSize: 15,
+              lineHeight: 1.85,
+            }}
+          >
+            Fux
+            把任务变成可执行的流程：智能体认领、执行、交付，过程实时可见。你定义目标，也保留最后一道判断。
           </Typography>
-          <Stack spacing={2.25}>
-            {FEATURES.map((f) => (
-              <Box key={f.t} sx={{ display: 'flex', gap: 1.75, alignItems: 'center' }}>
-                <Box
-                  sx={{
-                    width: 38,
-                    height: 38,
-                    borderRadius: 1.5,
-                    display: 'grid',
-                    placeItems: 'center',
-                    bgcolor: 'rgba(255,255,255,0.06)',
-                    color: '#7db4ff',
-                    flexShrink: 0,
-                  }}
+          <FlowSchematic />
+          <Box
+            sx={{
+              mt: 6,
+              pt: 2,
+              borderTop: '1px solid',
+              borderColor: 'divider',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+              gap: 2,
+              maxWidth: 520,
+            }}
+          >
+            {[
+              { k: '部署', v: '本地控制面' },
+              { k: '协议', v: 'ACP / JSON-RPC' },
+              { k: '交付', v: 'Git 原生' },
+            ].map((r) => (
+              <Box key={r.k}>
+                <Typography sx={{ fontSize: 10.5, color: 'text.secondary' }}>{r.k}</Typography>
+                <Typography
+                  sx={{ mt: 0.5, fontFamily: MONO_FONT, fontSize: 11.5, color: 'text.primary' }}
                 >
-                  {f.icon}
-                </Box>
-                <Box>
-                  <Typography fontWeight={600} sx={{ color: '#e7ebf2' }}>
-                    {f.t}
-                  </Typography>
-                  <Typography variant="body2" sx={{ color: '#8f9ab0' }}>
-                    {f.d}
-                  </Typography>
-                </Box>
+                  {r.v}
+                </Typography>
               </Box>
             ))}
-          </Stack>
+          </Box>
+        </Box>
+        <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <Typography sx={{ fontFamily: MONO_FONT, fontSize: 9.5, color: 'text.secondary' }}>
+            Fux / 本地控制面
+          </Typography>
+          <Typography sx={{ fontSize: 10.5, color: 'text.secondary' }}>自驱动 AI 工作台</Typography>
         </Box>
       </Box>
 
       <Box
         sx={{
-          width: { xs: '100%', md: 500 },
-          display: 'grid',
-          placeItems: 'center',
-          p: 3,
-          position: 'relative',
+          width: { xs: '100%', lg: 452 },
+          flexShrink: 0,
+          borderLeft: { lg: '1px solid' },
+          borderColor: 'divider',
           bgcolor: 'background.paper',
+          display: 'flex',
+          flexDirection: 'column',
+          position: 'relative',
         }}
       >
         <Tooltip title={mode === 'dark' ? '切换到浅色模式' : '切换到深色模式'}>
           <IconButton
             aria-label="切换明暗主题"
             onClick={toggleMode}
-            sx={{ position: 'absolute', top: 20, right: 20 }}
+            sx={{ position: 'absolute', top: 16, right: 16, zIndex: 2 }}
           >
-            {mode === 'dark' ? <LightModeIcon /> : <DarkModeIcon />}
+            {mode === 'dark' ? (
+              <LightModeIcon fontSize="small" />
+            ) : (
+              <DarkModeIcon fontSize="small" />
+            )}
           </IconButton>
         </Tooltip>
-        <Box sx={{ width: '100%', maxWidth: 380 }}>
-          <Box sx={{ display: { xs: 'block', md: 'none' }, mb: 3 }}>
-            <Logo size={34} />
+
+        <Box
+          sx={{
+            m: 'auto',
+            width: '100%',
+            maxWidth: 364,
+            px: 3,
+            py: { xs: 7, lg: 6 },
+          }}
+        >
+          <Box sx={{ display: { xs: 'block', lg: 'none' }, mb: 4 }}>
+            <Logo size={28} />
+            <Typography
+              variant="h4"
+              sx={{ mt: 4, fontSize: 28, lineHeight: 1.16, letterSpacing: '-0.03em' }}
+            >
+              把重复交给流程，
+              <br />
+              把判断留给你。
+            </Typography>
           </Box>
-          <Typography variant="h5" gutterBottom>
-            {tab === 0 ? '欢迎回来' : '创建账号'}
+
+          <Typography variant="h5" sx={{ fontSize: 22 }}>
+            {tab === 0 ? '欢迎回来' : '创建工作台账号'}
           </Typography>
-          <Typography color="text.secondary" sx={{ mb: 3 }}>
-            {tab === 0 ? '登录以继续你的工作区' : '注册后即可创建工作区并邀请成员'}
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, lineHeight: 1.7 }}>
+            {tab === 0 ? '继续处理看板上的任务与交付。' : '账号保存在本地控制面，不会上传云端。'}
           </Typography>
+
           <Tabs
             value={tab}
             onChange={(_, v) => {
@@ -182,25 +287,34 @@ export default function LoginPage() {
               setErr('')
             }}
             variant="fullWidth"
-            sx={{ mb: 3 }}
+            sx={{ mt: 3, mb: 2.5, borderBottom: '1px solid', borderColor: 'divider' }}
           >
             <Tab label="登录" />
             <Tab label="注册" />
           </Tabs>
-          <Box sx={{ display: 'grid', gap: 2 }}>
+
+          <Box
+            component="form"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (!busy && username && password) void submit()
+            }}
+            sx={{ display: 'grid', gap: 1.75 }}
+          >
             <TextField
               label="用户名"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               autoFocus
+              autoComplete="username"
               fullWidth
             />
             <TextField
-              label="密码（≥8 位）"
+              label="密码（至少 8 位）"
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && submit()}
+              autoComplete={tab === 0 ? 'current-password' : 'new-password'}
               fullWidth
             />
             {tab === 1 && (
@@ -208,25 +322,63 @@ export default function LoginPage() {
                 label="昵称（可选）"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
+                autoComplete="nickname"
                 fullWidth
               />
             )}
-            {err && <Alert severity="error">{err}</Alert>}
+            {err && (
+              <Alert severity="error" sx={{ py: 0.25 }}>
+                {err}
+              </Alert>
+            )}
             <Button
+              type="submit"
               variant="contained"
               size="large"
               disabled={busy || !username || !password}
-              onClick={submit}
-              sx={{ py: 1.2 }}
+              sx={{ mt: 0.5, height: 44 }}
             >
-              {tab === 0 ? '登录' : '注册并登录'}
+              {busy ? '请稍候…' : tab === 0 ? '进入工作台' : '注册并进入'}
             </Button>
-            <Chip
-              label="本地部署 · 数据自持 · 无云端依赖"
-              variant="outlined"
-              sx={{ alignSelf: 'center', color: 'text.secondary' }}
-            />
           </Box>
+
+          <Box
+            sx={{
+              mt: 4,
+              pt: 2,
+              borderTop: '1px solid',
+              borderColor: 'divider',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 1,
+            }}
+          >
+            <Box sx={{ width: 5, height: 5, bgcolor: 'success.main', flexShrink: 0 }} />
+            <Typography sx={{ fontSize: 11, color: 'text.secondary' }}>
+              本地部署，数据不离开你的机器
+            </Typography>
+            <Box sx={{ flexGrow: 1 }} />
+            <Box sx={{ width: 14, height: 2, bgcolor: SIGNAL }} />
+          </Box>
+        </Box>
+
+        <Box
+          sx={{
+            px: 3,
+            py: 2,
+            borderTop: '1px solid',
+            borderColor: 'divider',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <Typography sx={{ fontFamily: DISPLAY_FONT, fontSize: 11, color: 'text.secondary' }}>
+            Fux · AI 工作台
+          </Typography>
+          <Typography sx={{ fontFamily: MONO_FONT, fontSize: 9.5, color: 'text.secondary' }}>
+            本地运行
+          </Typography>
         </Box>
       </Box>
     </Box>
