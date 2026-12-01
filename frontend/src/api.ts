@@ -40,94 +40,361 @@ export const workspaceEventsUrl = (wsId: string) =>
   `${API}/workspaces/${wsId}/events?token=${encodeURIComponent(token)}`
 
 // ---------- 类型 ----------
-export interface User { id: string; username: string; displayName: string; createdAt: string }
-export interface Workspace { id: string; name: string; settings: string; createdBy: string; createdAt: string }
-export interface Project { id: string; workspaceId: string; name: string; kind: 'git' | 'local'; remoteUrl?: string; localPath?: string; defaultBranch: string }
-export interface Board { id: string; workspaceId: string; config: string }
-export type LaneKind = 'planning' | 'ready' | 'work' | 'review' | 'blocked' | 'done' | 'archived'
-export interface Lane { id: string; boardId: string; kind: LaneKind; name: string; position: number; wipLimit?: number; stageRole?: string }
-export type TaskStatus = 'planning' | 'ready' | 'in_progress' | 'review' | 'blocked' | 'done' | 'archived' | 'cancelled'
-export interface Task {
-  id: string; boardId: string; workspaceId: string; typeId?: string; projectId?: string
-  title: string; content: string; status: TaskStatus; blockedFrom?: string; blockReason?: string
-  laneId?: string; priority: number; tags: string; assigneeAgentId?: string; workflowId?: string
-  branch?: string; prUrl?: string; prState?: string; mergeCommit?: string; workflowInputs: string
-  retryCount: number; version: number; createdBy?: string; createdAt: string; updatedAt: string
-  workflowName?: string; stageTotal?: number; stageDone?: number
-  commentCount?: number; runCount?: number; lastRunStatus?: string
+export interface User {
+  id: string
+  username: string
+  displayName: string
+  createdAt: string
 }
-export interface TaskType { id: string; workspaceId: string; name: string; icon: string; titleTemplate: string; contentTemplate: string; variablesSchema: string; defaults: string }
-export interface CliEntry { id: string; workspaceId?: string; name: string; kind: string; command: string; args: string; envTemplate: string; isDefault: number }
-export interface CliProbeResult { entryId: string; available: boolean; path?: string | null }
-export interface CliDetectResult { results: CliProbeResult[]; availableCount: number; total: number; detectedAt: string }
+export interface Workspace {
+  id: string
+  name: string
+  settings: string
+  createdBy: string
+  createdAt: string
+}
+export interface Project {
+  id: string
+  workspaceId: string
+  name: string
+  kind: 'git' | 'local'
+  remoteUrl?: string
+  localPath?: string
+  defaultBranch: string
+}
+export interface Board {
+  id: string
+  workspaceId: string
+  config: string
+}
+export type LaneKind = 'planning' | 'ready' | 'work' | 'review' | 'blocked' | 'done' | 'archived'
+export interface Lane {
+  id: string
+  boardId: string
+  kind: LaneKind
+  name: string
+  position: number
+  wipLimit?: number
+  stageRole?: string
+}
+export type TaskStatus =
+  'planning' | 'ready' | 'in_progress' | 'review' | 'blocked' | 'done' | 'archived' | 'cancelled'
+export interface Task {
+  id: string
+  boardId: string
+  workspaceId: string
+  typeId?: string
+  projectId?: string
+  title: string
+  content: string
+  status: TaskStatus
+  blockedFrom?: string
+  blockReason?: string
+  laneId?: string
+  priority: number
+  tags: string
+  assigneeAgentId?: string
+  workflowId?: string
+  branch?: string
+  prUrl?: string
+  prState?: string
+  mergeCommit?: string
+  workflowInputs: string
+  retryCount: number
+  version: number
+  createdBy?: string
+  createdAt: string
+  updatedAt: string
+  workflowName?: string
+  stageTotal?: number
+  stageDone?: number
+  commentCount?: number
+  runCount?: number
+  lastRunStatus?: string
+}
+export interface TaskType {
+  id: string
+  workspaceId: string
+  name: string
+  icon: string
+  titleTemplate: string
+  contentTemplate: string
+  variablesSchema: string
+  defaults: string
+}
+export interface CliEntry {
+  id: string
+  workspaceId?: string
+  name: string
+  kind: string
+  command: string
+  args: string
+  envTemplate: string
+  isDefault: number
+}
+export interface CliProbeResult {
+  entryId: string
+  available: boolean
+  path?: string | null
+}
+export interface CliDetectResult {
+  results: CliProbeResult[]
+  availableCount: number
+  total: number
+  detectedAt: string
+}
 export interface Agent {
-  id: string; workspaceId: string; name: string; cliEntryId: string; model: string; reasoningEffort: string
-  systemPrompt: string; policy: string; gates: string; maxConcurrent: number; paused: number; matchTags: string
-  skillIds?: string[]; mcpServers?: { id: string; toolWhitelist: string[] }[]
+  id: string
+  workspaceId: string
+  name: string
+  cliEntryId: string
+  model: string
+  reasoningEffort: string
+  systemPrompt: string
+  policy: string
+  gates: string
+  maxConcurrent: number
+  paused: number
+  matchTags: string
+  skillIds?: string[]
+  mcpServers?: { id: string; toolWhitelist: string[] }[]
 }
 export interface WorkflowVariable {
-  key: string; label: string; description?: string
-  required?: boolean; default?: string; options?: string[]
+  key: string
+  label: string
+  description?: string
+  required?: boolean
+  default?: string
+  options?: string[]
 }
 export type WorkflowStageKind = 'agent' | 'condition'
 export interface WorkflowCondition {
-  left: string; op: 'eq' | 'neq' | 'contains' | 'exists'; right?: string
+  left: string
+  op: 'eq' | 'neq' | 'contains' | 'exists'
+  right?: string
 }
 export interface WorkflowStage {
-  key: string; name: string; kind?: WorkflowStageKind; agentId: string; projectId?: string
-  promptAppend?: string; dependsOn: string[]; when?: string
-  condition?: WorkflowCondition; cases?: Record<string, string>
-  maxRetries?: number; x?: number; y?: number
+  key: string
+  name: string
+  kind?: WorkflowStageKind
+  agentId: string
+  projectId?: string
+  promptAppend?: string
+  dependsOn: string[]
+  when?: string
+  condition?: WorkflowCondition
+  cases?: Record<string, string>
+  maxRetries?: number
+  x?: number
+  y?: number
 }
 export interface Workflow {
-  id: string; workspaceId: string; name: string; description: string
-  variables: string; stages: string; createdAt: string; updatedAt: string
+  id: string
+  workspaceId: string
+  name: string
+  description: string
+  variables: string
+  stages: string
+  createdAt: string
+  updatedAt: string
 }
 export interface Delivery {
-  id: string; taskId: string; projectId: string; nodeKey: string
-  branch?: string; prUrl?: string; prState?: string; mergeCommit?: string; createdAt: string
+  id: string
+  taskId: string
+  projectId: string
+  nodeKey: string
+  branch?: string
+  prUrl?: string
+  prState?: string
+  mergeCommit?: string
+  createdAt: string
 }
-export interface Skill { id: string; workspaceId: string; name: string; description: string; source: string; version: string; content: string }
-export interface McpServer { id: string; workspaceId: string; name: string; transport: 'stdio' | 'sse' | 'http'; command?: string; args: string; url?: string; envJson: string; status: string }
-export interface Run { id: string; taskId: string; agentId: string; nodeId: string; stage: number; stageKey?: string; projectId?: string; branch?: string; headSha?: string; retryCount: number; status: string; stopReason?: string; turnCount: number; usageTokens: number; startedAt: string; endedAt?: string; acpSessionId?: string }
-export interface NodeRunInfo { runId: string; taskId: string; taskTitle: string; stageKey?: string; startedAt: string }
-export interface NodeErrorInfo { runId: string; taskId: string; taskTitle: string; stopReason?: string; endedAt?: string }
+export interface Skill {
+  id: string
+  workspaceId: string
+  name: string
+  description: string
+  source: string
+  version: string
+  content: string
+}
+export interface McpServer {
+  id: string
+  workspaceId: string
+  name: string
+  transport: 'stdio' | 'sse' | 'http'
+  command?: string
+  args: string
+  url?: string
+  envJson: string
+  status: string
+}
+export interface Run {
+  id: string
+  taskId: string
+  agentId: string
+  nodeId: string
+  stage: number
+  stageKey?: string
+  projectId?: string
+  branch?: string
+  headSha?: string
+  retryCount: number
+  status: string
+  stopReason?: string
+  turnCount: number
+  usageTokens: number
+  startedAt: string
+  endedAt?: string
+  acpSessionId?: string
+}
+export interface NodeRunInfo {
+  runId: string
+  taskId: string
+  taskTitle: string
+  stageKey?: string
+  startedAt: string
+}
+export interface NodeErrorInfo {
+  runId: string
+  taskId: string
+  taskTitle: string
+  stopReason?: string
+  endedAt?: string
+}
 export interface NodeInfo {
-  id: string; name: string; mode: string; approved: number; connStatus: string; capabilities: string; lastHeartbeat?: string; createdAt: string
-  runningRuns: NodeRunInfo[]; recentError?: NodeErrorInfo | null; cliAuthRequired: boolean; cliAuthMessage?: string
+  id: string
+  name: string
+  mode: string
+  approved: number
+  connStatus: string
+  capabilities: string
+  lastHeartbeat?: string
+  createdAt: string
+  runningRuns: NodeRunInfo[]
+  recentError?: NodeErrorInfo | null
+  cliAuthRequired: boolean
+  cliAuthMessage?: string
 }
-export interface TaskEvent { id: number; taskId: string; seq: number; kind: string; actor: string; runId?: string; payload: string; createdAt: string }
-export interface Envelope { workspaceId: string; taskId: string; seq: number; kind: string; actor: string; runId?: string; payload: any; createdAt: string }
-export interface Member { userId: string; username: string; displayName: string; role: string; joinedAt: string }
-export interface Invitation { code: string; workspaceId: string; role: string; expiresAt?: string; oneTime: number; status: string; createdAt: string }
-export interface Approval { id: string; runId: string; taskId: string; request: string; status: string; createdAt: string }
+export interface TaskEvent {
+  id: number
+  taskId: string
+  seq: number
+  kind: string
+  actor: string
+  runId?: string
+  payload: string
+  createdAt: string
+}
+export interface Envelope {
+  workspaceId: string
+  taskId: string
+  seq: number
+  kind: string
+  actor: string
+  runId?: string
+  payload: any
+  createdAt: string
+}
+export interface Member {
+  userId: string
+  username: string
+  displayName: string
+  role: string
+  joinedAt: string
+}
+export interface Invitation {
+  code: string
+  workspaceId: string
+  role: string
+  expiresAt?: string
+  oneTime: number
+  status: string
+  createdAt: string
+}
+export interface Approval {
+  id: string
+  runId: string
+  taskId: string
+  request: string
+  status: string
+  createdAt: string
+}
 export interface Notification {
-  id: string; workspaceId: string; kind: string; taskId?: string
-  message: string; readBy: string; createdAt: string
+  id: string
+  workspaceId: string
+  kind: string
+  taskId?: string
+  message: string
+  readBy: string
+  createdAt: string
 }
-export interface NotificationItem { notification: Notification; read: boolean }
+export interface NotificationItem {
+  notification: Notification
+  read: boolean
+}
 export interface AssistantSession {
-  id: string; title: string; createdAt: string; updatedAt: string; messageCount: number; preview?: string
+  id: string
+  title: string
+  createdAt: string
+  updatedAt: string
+  messageCount: number
+  preview?: string
 }
 export interface AssistantMessage {
-  id: number; role: 'user' | 'assistant' | 'process'; content: string; createdAt: string
+  id: number
+  role: 'user' | 'assistant' | 'process'
+  content: string
+  createdAt: string
 }
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
-  planning: '待规划', ready: '待办', in_progress: '进行中', review: '审核中',
-  blocked: '已阻塞', done: '已完成', archived: '已归档', cancelled: '已取消',
+  planning: '待规划',
+  ready: '待办',
+  in_progress: '进行中',
+  review: '审核中',
+  blocked: '已阻塞',
+  done: '已完成',
+  archived: '已归档',
+  cancelled: '已取消',
 }
-export const STATUS_COLOR: Record<TaskStatus, 'default' | 'primary' | 'secondary' | 'warning' | 'error' | 'success' | 'info'> = {
-  planning: 'default', ready: 'info', in_progress: 'primary', review: 'secondary',
-  blocked: 'error', done: 'success', archived: 'default', cancelled: 'default',
+export const STATUS_COLOR: Record<
+  TaskStatus,
+  'default' | 'primary' | 'secondary' | 'warning' | 'error' | 'success' | 'info'
+> = {
+  planning: 'default',
+  ready: 'info',
+  in_progress: 'primary',
+  review: 'secondary',
+  blocked: 'error',
+  done: 'success',
+  archived: 'default',
+  cancelled: 'default',
 }
 export const STAGE_LABEL: Record<string, string> = {
-  pending: '待执行', running: '执行中', succeeded: '已完成', failed: '失败', cancelled: '已取消', skipped: '已跳过',
+  pending: '待执行',
+  running: '执行中',
+  succeeded: '已完成',
+  failed: '失败',
+  cancelled: '已取消',
+  skipped: '已跳过',
 }
-export const STAGE_COLOR: Record<string, 'default' | 'primary' | 'success' | 'error' | 'warning' | 'info'> = {
-  pending: 'default', running: 'primary', succeeded: 'success', failed: 'error', cancelled: 'warning', skipped: 'default',
+export const STAGE_COLOR: Record<
+  string,
+  'default' | 'primary' | 'success' | 'error' | 'warning' | 'info'
+> = {
+  pending: 'default',
+  running: 'primary',
+  succeeded: 'success',
+  failed: 'error',
+  cancelled: 'warning',
+  skipped: 'default',
 }
 export const parseJson = <T = any>(s: string | undefined | null, fallback: T): T => {
   if (!s) return fallback
-  try { return JSON.parse(s) as T } catch { return fallback }
+  try {
+    return JSON.parse(s) as T
+  } catch {
+    return fallback
+  }
 }

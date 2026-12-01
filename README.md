@@ -11,7 +11,7 @@
 - **不做集群**：单控制面 + runtime 安装即注册（出站 WS，配对码 + 一键批准）
 - **不做成本预算**：质量阀防失控（循环 / 停滞 / 中断 / 硬上限熔断）
 - **审核强制 PR/MR**：推分支 → 链接 → `merge-base` 合并检测 → 才可批准
-- **不做多智能体编排**：只固化串行工作流模板（节点绑定智能体），不做主管分派 / 条件分支 / 并行
+- **不做团队/主管分派**：编排统一走工作流 DAG（节点绑定智能体），依赖满足即并行，支持条件分支
 
 ## 技术栈
 
@@ -96,7 +96,11 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 ## 测试
 
 ```powershell
-cargo test    # 12/12：状态机/RBAC/审核返工归档/mock端到端交付/中断重试/质量阀熔断/工作流 DAG
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test    # 39/39：状态机/RBAC/工作流/条件分支/并发/隔离/mock 端到端/质量阀
+cd frontend; npm run lint
+cd frontend; npm run format:check
 cd frontend; npm run build   # tsc + vite
 ```
 

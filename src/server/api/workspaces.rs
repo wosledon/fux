@@ -326,10 +326,10 @@ async fn accept(
     if inv.status != "active" {
         return Err(ApiError::conflict("邀请已失效"));
     }
-    if let Some(exp) = &inv.expires_at {
-        if exp.as_str() < crate::now().as_str() {
-            return Err(ApiError::conflict("邀请已过期"));
-        }
+    if let Some(exp) = &inv.expires_at
+        && exp.as_str() < crate::now().as_str()
+    {
+        return Err(ApiError::conflict("邀请已过期"));
     }
     if role_of(&state.db, &inv.workspace_id, &user.id)
         .await

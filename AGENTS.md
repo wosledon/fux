@@ -6,11 +6,15 @@
 
 ```powershell
 cargo build            # 产出 fux / fux-runtime / fux-mock-agent / fux-mcp
-cargo test             # 15 个测试（8 单元 + 7 集成）；e2e 需要 git 在 PATH，且会真实拉起 mock agent 子进程
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test             # 39 个测试（20 lib + 1 fux-mcp + 18 集成）；e2e 需要 git 在 PATH，且会真实拉起 mock agent 子进程
 cargo test --test api e2e_mock_agent_delivery -- --nocapture   # 只跑一个集成测试
 cargo test --lib transition_table                              # 只跑 lib 单测
-cd frontend; npm run build    # tsc 双检 + vite build（无 lint 脚本，类型检查是唯一门禁）
-cd frontend; npm run dev      # http://127.0.0.1:5173，/api 代理到 8080
+cd frontend; npm run lint          # ESLint
+cd frontend; npm run format:check  # Prettier
+cd frontend; npm run build         # tsc 双检 + vite build
+cd frontend; npm run dev           # http://127.0.0.1:5173，/api 代理到 8080
 ```
 
 运行控制面时把 `target\debug` 加入 PATH（CLI 探测靠 `which::which`），可选 `FUX_DATA_DIR` / `FUX_JWT_SECRET` / `FUX_MASTER_KEY`。

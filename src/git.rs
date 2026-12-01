@@ -79,15 +79,16 @@ pub async fn ensure_clone(remote: &str, dir: &Path) -> Result<()> {
 }
 
 pub async fn detect_default_branch(dir: &Path) -> String {
-    if let Ok(s) = git(dir, &["symbolic-ref", "refs/remotes/origin/HEAD"]).await {
-        if let Some(b) = s.rsplit('/').next() {
-            return b.to_string();
-        }
+    if let Ok(s) = git(dir, &["symbolic-ref", "refs/remotes/origin/HEAD"]).await
+        && let Some(b) = s.rsplit('/').next()
+    {
+        return b.to_string();
     }
-    if let Ok(b) = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await {
-        if !b.is_empty() && b != "HEAD" {
-            return b.to_string();
-        }
+    if let Ok(b) = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]).await
+        && !b.is_empty()
+        && b != "HEAD"
+    {
+        return b.to_string();
     }
     "main".to_string()
 }
@@ -184,11 +185,10 @@ pub fn pr_create_url(remote: &str, branch: &str, base: &str) -> Option<String> {
     {
         let mut it = rest.splitn(2, '/');
         (it.next()?.to_string(), it.next()?.to_string())
-    } else if let Some(rest) = r.strip_prefix("ssh://git@") {
+    } else {
+        let rest = r.strip_prefix("ssh://git@")?;
         let mut it = rest.splitn(2, '/');
         (it.next()?.to_string(), it.next()?.to_string())
-    } else {
-        return None;
     };
     let segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if segs.len() < 2 {

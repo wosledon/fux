@@ -18,6 +18,8 @@ pub struct IncomingRequest {
     pub params: Value,
 }
 
+type PendingRequests = HashMap<i64, oneshot::Sender<std::result::Result<Value, String>>>;
+
 /// 按 CLI 类型补充运行环境变量。
 /// OpenCode 启动时会强制拉取 models.dev（不可达时等 10s 超时），
 /// 统一注入跳过开关；用户在 CLI env 里显式配置时以用户为准。
@@ -133,7 +135,7 @@ fn build_command(command: &str, args: &[String]) -> Command {
 
 pub struct AcpClient {
     stdin: Arc<Mutex<ChildStdin>>,
-    pending: Arc<Mutex<HashMap<i64, oneshot::Sender<std::result::Result<Value, String>>>>>,
+    pending: Arc<Mutex<PendingRequests>>,
     next_id: Arc<AtomicI64>,
     closed: Arc<AtomicBool>,
     child: Arc<Mutex<Child>>,
@@ -182,8 +184,7 @@ impl AcpClient {
             });
         }
 
-        let pending: Arc<Mutex<HashMap<i64, oneshot::Sender<std::result::Result<Value, String>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<Mutex<PendingRequests>> = Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let (updates_tx, updates_rx) = mpsc::unbounded_channel();
         let (requests_tx, requests_rx) = mpsc::unbounded_channel();
@@ -193,49 +194,42 @@ impl AcpClient {
             let closed = closed.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
-                loop {
-                    match lines.next_line().await {
-                        Ok(Some(line)) => {
-                            if line.trim().is_empty() {
-                                continue;
-                            }
-                            let msg: Value = match serde_json::from_str(&line) {
-                                Ok(v) => v,
-                                Err(e) => {
-                                    tracing::warn!("ACP 非法输出行: {e}: {line}");
-                                    continue;
-                                }
-                            };
-                            if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
-                                if let Some(id) = msg.get("id").and_then(|i| i.as_i64()) {
-                                    let _ = requests_tx.send(IncomingRequest {
-                                        id,
-                                        method: method.to_string(),
-                                        params: msg.get("params").cloned().unwrap_or(json!({})),
-                                    });
-                                } else if method == "session/update" {
-                                    let _ = updates_tx
-                                        .send(msg.get("params").cloned().unwrap_or(json!({})));
-                                }
-                            } else if let Some(id) = msg.get("id").and_then(|i| i.as_i64()) {
-                                let mut map = pending.lock().await;
-                                if let Some(tx) = map.remove(&id) {
-                                    if let Some(err) = msg.get("error") {
-                                        let _ = tx.send(Err(err
-                                            .get("message")
-                                            .and_then(|m| m.as_str())
-                                            .unwrap_or("unknown error")
-                                            .to_string()));
-                                    } else {
-                                        let _ = tx.send(Ok(msg
-                                            .get("result")
-                                            .cloned()
-                                            .unwrap_or(json!({}))));
-                                    }
-                                }
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    let msg: Value = match serde_json::from_str(&line) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            tracing::warn!("ACP 非法输出行: {e}: {line}");
+                            continue;
+                        }
+                    };
+                    if let Some(method) = msg.get("method").and_then(|m| m.as_str()) {
+                        if let Some(id) = msg.get("id").and_then(|i| i.as_i64()) {
+                            let _ = requests_tx.send(IncomingRequest {
+                                id,
+                                method: method.to_string(),
+                                params: msg.get("params").cloned().unwrap_or(json!({})),
+                            });
+                        } else if method == "session/update" {
+                            let _ =
+                                updates_tx.send(msg.get("params").cloned().unwrap_or(json!({})));
+                        }
+                    } else if let Some(id) = msg.get("id").and_then(|i| i.as_i64()) {
+                        let mut map = pending.lock().await;
+                        if let Some(tx) = map.remove(&id) {
+                            if let Some(err) = msg.get("error") {
+                                let _ = tx.send(Err(err
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("unknown error")
+                                    .to_string()));
+                            } else {
+                                let _ =
+                                    tx.send(Ok(msg.get("result").cloned().unwrap_or(json!({}))));
                             }
                         }
-                        _ => break,
                     }
                 }
                 closed.store(true, Ordering::SeqCst);

@@ -8,8 +8,11 @@ use crate::server::error::ApiResult;
 use crate::server::events;
 use crate::server::models::{Project, Run, Task};
 use crate::server::workflow;
+use futures_util::StreamExt;
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 /// 为节点准备隔离工作区（本地执行）。
 pub async fn prepare_workspace(
@@ -55,6 +58,14 @@ pub struct Completion {
     pub pr_state: String,
 }
 
+pub(crate) async fn project_lock(state: &SharedState, project_id: &str) -> Arc<Mutex<()>> {
+    let mut locks = state.project_locks.lock().await;
+    locks
+        .entry(project_id.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 /// 本地完成：commit + push + 推导 PR/MR 创建链接。
 pub async fn complete_local(
     _state: &SharedState,
@@ -77,11 +88,11 @@ pub async fn complete_local(
     }
     match remote {
         Some(r) => {
-            git::push(workdir, &branch).await?;
+            git::push(workdir, branch).await?;
             Ok(Completion {
                 pushed: true,
                 head,
-                pr_url: git::pr_create_url(&r, &branch, &base),
+                pr_url: git::pr_create_url(&r, branch, &base),
                 pr_state: "open".into(),
             })
         }
@@ -373,6 +384,18 @@ pub fn lease_deadline_secs(secs: i64) -> String {
         .to_string()
 }
 
+fn truncate_utf8(mut text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut start = text.len() - max_bytes;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text.drain(..start);
+    text
+}
+
 /// 取某 Run 的 agent 输出摘要（用于重试/交接上下文）。
 pub async fn run_summary(state: &SharedState, run_id: &str) -> String {
     let rows = sqlx::query_as::<_, crate::server::models::TaskEvent>(
@@ -380,16 +403,13 @@ pub async fn run_summary(state: &SharedState, run_id: &str) -> String {
     ).bind(run_id).fetch_all(&state.db).await.unwrap_or_default();
     let mut text = String::new();
     for r in rows.iter().rev() {
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.payload) {
-            if let Some(t) = v.get("text").and_then(|t| t.as_str()) {
-                text.push_str(t);
-            }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.payload)
+            && let Some(t) = v.get("text").and_then(|t| t.as_str())
+        {
+            text.push_str(t);
         }
     }
-    if text.len() > 2000 {
-        text = text[text.len() - 2000..].to_string();
-    }
-    text
+    truncate_utf8(text, 2000)
 }
 
 /// 单任务合并检测（API 手动触发）。
@@ -414,6 +434,8 @@ pub async fn check_merge_now(state: &SharedState, task: &Task) -> anyhow::Result
         None => return Ok(false),
     };
     let mirror = state.data_dir.join("mirrors").join(&pid);
+    let lock = project_lock(state, &pid).await;
+    let _guard = lock.lock().await;
     git::ensure_clone(&remote, &mirror).await?;
     if git::is_merged(&mirror, &branch, &project.default_branch).await? {
         let head = git::git(&mirror, &["rev-parse", &branch]).await.ok();
@@ -452,11 +474,16 @@ pub fn spawn_merge_checker(state: SharedState) {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             let tasks = sqlx::query_as::<_, Task>("SELECT * FROM tasks WHERE status = 'review' AND COALESCE(pr_state, '') != 'merged'")
                 .fetch_all(&state.db).await.unwrap_or_default();
-            for t in tasks {
-                if let Err(e) = check_merge_now(&state, &t).await {
-                    tracing::debug!("merge check {}: {e}", t.id);
-                }
-            }
+            futures_util::stream::iter(tasks)
+                .for_each_concurrent(4, |t| {
+                    let state = state.clone();
+                    async move {
+                        if let Err(e) = check_merge_now(&state, &t).await {
+                            tracing::debug!("merge check {}: {e}", t.id);
+                        }
+                    }
+                })
+                .await;
         }
     });
 }
@@ -467,6 +494,15 @@ mod tests {
     use crate::server::{AppState, NodeRegistry};
     use std::collections::HashMap;
     use tokio::sync::{Mutex, broadcast};
+
+    #[test]
+    fn summary_truncation_keeps_utf8_boundaries() {
+        let text = "汉".repeat(1000);
+        let truncated = truncate_utf8(text.clone(), 2000);
+        assert!(truncated.len() <= 2000);
+        assert!(truncated.chars().all(|c| c == '汉'));
+        assert_eq!(truncated.chars().count(), 666);
+    }
 
     #[tokio::test]
     async fn finish_run_ignores_deleted_run() {
@@ -480,6 +516,7 @@ mod tests {
             broadcast,
             nodes: NodeRegistry::default(),
             local_runs: Mutex::new(HashMap::new()),
+            project_locks: Mutex::new(HashMap::new()),
             assistant_pool: Default::default(),
             api_base: "http://127.0.0.1:0".into(),
         });

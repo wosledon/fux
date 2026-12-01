@@ -96,19 +96,19 @@ pub(crate) async fn pick_node(
             .map(|arr| arr.iter().any(|c| c.as_str() == Some(command.as_str())))
             .unwrap_or(false)
     };
-    if let Some(p) = project {
-        if p.kind == "local" {
-            return "local".into();
-        }
+    if let Some(p) = project
+        && p.kind == "local"
+    {
+        return "local".into();
     }
     let local = sqlx::query_as::<_, Node>("SELECT * FROM nodes WHERE id = 'local'")
         .fetch_one(&state.db)
         .await
         .ok();
-    if let Some(l) = &local {
-        if has_cli(&l.capabilities) {
-            return "local".into();
-        }
+    if let Some(l) = &local
+        && has_cli(&l.capabilities)
+    {
+        return "local".into();
     }
     let remotes = sqlx::query_as::<_, Node>("SELECT * FROM nodes WHERE approved = 1 AND conn_status = 'online' AND id != 'local' ORDER BY last_heartbeat DESC")
         .fetch_all(&state.db).await.unwrap_or_default();
@@ -120,31 +120,104 @@ pub(crate) async fn pick_node(
     "local".into()
 }
 
+async fn claim_workflow_task(state: &SharedState, task_id: &str) -> ApiResult<Option<Task>> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let changed = sqlx::query(
+        "UPDATE tasks SET status = 'in_progress', lane_id = COALESCE((SELECT id FROM lanes WHERE board_id = tasks.board_id AND kind = 'work' ORDER BY position LIMIT 1), lane_id), lease_run_id = NULL, lease_expires_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND status = 'ready' AND workflow_id IS NOT NULL",
+    )
+    .bind(crate::now())
+    .bind(task_id)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(None);
+    }
+    let updated = domain::load_task_in_tx(&mut tx, task_id).await?;
+    let env = events::append_in_tx(
+        &mut tx,
+        task_id,
+        "task.moved",
+        "system",
+        None,
+        json!({ "from": "ready", "to": "in_progress", "task": updated }),
+    )
+    .await?;
+    tx.commit().await?;
+    events::publish(&state.broadcast, env);
+    Ok(Some(updated))
+}
+
+async fn claim_normal_task(
+    state: &SharedState,
+    task: &Task,
+    agent: &Agent,
+    node_id: &str,
+    run_id: &str,
+    branch: &str,
+) -> ApiResult<Option<Task>> {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let lease = gitflow::lease_deadline();
+    let changed = sqlx::query(
+        "UPDATE tasks SET status = 'in_progress', lane_id = COALESCE((SELECT id FROM lanes WHERE board_id = tasks.board_id AND kind = 'work' ORDER BY position LIMIT 1), lane_id), lease_run_id = ?, lease_expires_at = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = 'ready' AND workflow_id IS NULL",
+    )
+    .bind(run_id)
+    .bind(&lease)
+    .bind(crate::now())
+    .bind(&task.id)
+    .execute(&mut *tx)
+    .await?;
+    if changed.rows_affected() == 0 {
+        return Ok(None);
+    }
+    sqlx::query("INSERT INTO runs (id, task_id, agent_id, node_id, stage, branch, lease_expires_at) VALUES (?,?,?,?,?,?,?)")
+        .bind(run_id).bind(&task.id).bind(&agent.id).bind(node_id).bind(0i64).bind(branch)
+        .bind(&lease)
+        .execute(&mut *tx)
+        .await?;
+    let updated = domain::load_task_in_tx(&mut tx, &task.id).await?;
+    let moved = events::append_in_tx(
+        &mut tx,
+        &task.id,
+        "task.moved",
+        "system",
+        Some(run_id),
+        json!({ "from": "ready", "to": "in_progress", "task": updated }),
+    )
+    .await?;
+    let started = events::append_in_tx(
+        &mut tx,
+        &task.id,
+        "run.started",
+        "system",
+        Some(run_id),
+        json!({ "agentId": agent.id, "agentName": agent.name, "nodeId": node_id }),
+    )
+    .await?;
+    tx.commit().await?;
+    events::publish(&state.broadcast, moved);
+    events::publish(&state.broadcast, started);
+    Ok(Some(updated))
+}
+
 async fn tick(state: &SharedState) -> ApiResult<()> {
-    let ready = sqlx::query_as::<_, Task>("SELECT * FROM tasks WHERE status = 'ready' ORDER BY priority DESC, created_at ASC LIMIT 10")
-        .fetch_all(&state.db).await?;
+    let ready = sqlx::query_as::<_, Task>(
+        "SELECT * FROM tasks WHERE status = 'ready' ORDER BY priority DESC, created_at ASC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    let mut claimed = 0usize;
     for task in ready {
-        // 工作流：认领后交给 DAG 引擎派发入口节点（支持并行多个 Run）
+        // 工作流：认领后交给 DAG 引擎派发入口节点（支持并行多个 Run）。
         if task.workflow_id.is_some() {
-            let res = sqlx::query(
-                "UPDATE tasks SET status = 'in_progress', lane_id = COALESCE((SELECT id FROM lanes WHERE board_id = tasks.board_id AND kind = 'work' ORDER BY position LIMIT 1), lane_id), lease_run_id = NULL, lease_expires_at = NULL, version = version + 1, updated_at = ? WHERE id = ? AND status = 'ready'",
-            ).bind(crate::now()).bind(&task.id).execute(&state.db).await?;
-            if res.rows_affected() == 0 {
+            if claim_workflow_task(state, &task.id).await?.is_none() {
                 continue;
             }
-            let updated = domain::load_task(state, &task.id).await?;
-            events::append(
-                &state.db,
-                &state.broadcast,
-                &task.id,
-                "task.moved",
-                "system",
-                None,
-                json!({ "from": "ready", "to": "in_progress", "task": updated }),
-            )
-            .await?;
             if let Err(e) = workflow::spawn_ready(state, &task.id).await {
                 tracing::error!("workflow spawn {}: {e:#}", task.id);
+            }
+            claimed += 1;
+            if claimed >= 10 {
+                break;
             }
             continue;
         }
@@ -179,41 +252,17 @@ async fn tick(state: &SharedState) -> ApiResult<()> {
             .branch
             .clone()
             .unwrap_or_else(|| format!("fux/task-{}", &task.id[..8.min(task.id.len())]));
-        // 原子认领：多调度器/多节点下不重复
-        let res = sqlx::query(
-            "UPDATE tasks SET status = 'in_progress', lane_id = COALESCE((SELECT id FROM lanes WHERE board_id = tasks.board_id AND kind = 'work' ORDER BY position LIMIT 1), lane_id), lease_run_id = ?, lease_expires_at = ?, version = version + 1, updated_at = ? WHERE id = ? AND status = 'ready'",
-        )
-        .bind(&run_id).bind(gitflow::lease_deadline()).bind(crate::now()).bind(&task.id)
-        .execute(&state.db).await?;
-        if res.rows_affected() == 0 {
+        if claim_normal_task(state, &task, &agent, &node_id, &run_id, &branch)
+            .await?
+            .is_none()
+        {
             continue;
         }
-        sqlx::query("INSERT INTO runs (id, task_id, agent_id, node_id, stage, branch, lease_expires_at) VALUES (?,?,?,?,?,?,?)")
-            .bind(&run_id).bind(&task.id).bind(&agent.id).bind(&node_id).bind(0i64).bind(&branch)
-            .bind(gitflow::lease_deadline())
-            .execute(&state.db).await?;
-        let updated = domain::load_task(state, &task.id).await?;
-        events::append(
-            &state.db,
-            &state.broadcast,
-            &task.id,
-            "task.moved",
-            "system",
-            Some(&run_id),
-            json!({ "from": "ready", "to": "in_progress", "task": updated }),
-        )
-        .await?;
-        events::append(
-            &state.db,
-            &state.broadcast,
-            &task.id,
-            "run.started",
-            "system",
-            Some(&run_id),
-            json!({ "agentId": agent.id, "agentName": agent.name, "nodeId": node_id }),
-        )
-        .await?;
         dispatch(state, &run_id, vec![]).await;
+        claimed += 1;
+        if claimed >= 10 {
+            break;
+        }
     }
     Ok(())
 }
@@ -410,11 +459,11 @@ async fn dispatch_inner(
             let prev = sqlx::query_as::<_, Run>(
                 "SELECT * FROM runs WHERE task_id = ? AND stage_key = ? AND status = 'finished' ORDER BY started_at DESC LIMIT 1",
             ).bind(&task.id).bind(dep).fetch_optional(&state.db).await?;
-            if let Some(prev) = prev {
-                if prev.project_id == run.project_id {
-                    base_branch = prev.branch.clone();
-                    break;
-                }
+            if let Some(prev) = prev
+                && prev.project_id == run.project_id
+            {
+                base_branch = prev.branch.clone();
+                break;
             }
         }
     }
@@ -463,7 +512,12 @@ async fn dispatch_inner(
     } else {
         let sent = state
             .nodes
-            .send(&run.node_id, crate::proto::ServerMsg::Dispatch { spec })
+            .send(
+                &run.node_id,
+                crate::proto::ServerMsg::Dispatch {
+                    spec: Box::new(spec),
+                },
+            )
             .await;
         if !sent {
             return Err(crate::server::error::ApiError::conflict("节点通道不可用"));

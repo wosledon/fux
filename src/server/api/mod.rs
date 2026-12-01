@@ -51,7 +51,7 @@ pub fn claims_from_req(
         .query_string()
         .split('&')
         .find_map(|kv| kv.strip_prefix("token="))
-        .map(|s| urldecode(s));
+        .map(urldecode);
     let token = header
         .or(query_token)
         .ok_or_else(|| ApiError::unauthorized("未登录"))?;

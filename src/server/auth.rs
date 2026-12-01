@@ -1,13 +1,13 @@
 use crate::server::error::{ApiError, ApiResult};
-use actix_web::{dev::Payload, FromRequest, HttpRequest};
+use actix_web::{FromRequest, HttpRequest, dev::Payload};
 use argon2::{
-    password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
 };
-use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
+use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::future::{ready, Ready};
+use std::future::{Ready, ready};
 
 pub fn hash_password(pw: &str) -> anyhow::Result<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -19,7 +19,9 @@ pub fn hash_password(pw: &str) -> anyhow::Result<String> {
 
 pub fn verify_password(pw: &str, hash: &str) -> bool {
     match PasswordHash::new(hash) {
-        Ok(parsed) => Argon2::default().verify_password(pw.as_bytes(), &parsed).is_ok(),
+        Ok(parsed) => Argon2::default()
+            .verify_password(pw.as_bytes(), &parsed)
+            .is_ok(),
         Err(_) => false,
     }
 }
@@ -35,10 +37,19 @@ pub fn issue_token(secret: &str, user_id: &str, username: &str) -> ApiResult<Str
     let exp = (chrono::Utc::now() + chrono::Duration::hours(24 * 7)).timestamp() as usize;
     encode(
         &Header::default(),
-        &Claims { sub: user_id.to_string(), username: username.to_string(), exp },
+        &Claims {
+            sub: user_id.to_string(),
+            username: username.to_string(),
+            exp,
+        },
         &EncodingKey::from_secret(secret.as_bytes()),
     )
-    .map_err(|e| ApiError::new(actix_web::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    .map_err(|e| {
+        ApiError::new(
+            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+            e.to_string(),
+        )
+    })
 }
 
 /// 已认证用户（Bearer JWT）。
@@ -68,7 +79,10 @@ impl FromRequest for AuthUser {
                 &DecodingKey::from_secret(secret.as_bytes()),
                 &Validation::default(),
             )
-            .map(|d| AuthUser { id: d.claims.sub, username: d.claims.username })
+            .map(|d| AuthUser {
+                id: d.claims.sub,
+                username: d.claims.username,
+            })
             .map_err(|_| ApiError::unauthorized("登录已过期，请重新登录")),
             None => Err(ApiError::unauthorized("未登录")),
         };

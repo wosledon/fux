@@ -30,10 +30,10 @@ fn require(args: &Value, key: &str) -> Result<String> {
 
 fn copy(args: &Value, body: &mut Value, fields: &[&str]) {
     for field in fields {
-        if let Some(value) = args.get(*field) {
-            if !value.is_null() {
-                body[*field] = value.clone();
-            }
+        if let Some(value) = args.get(*field)
+            && !value.is_null()
+        {
+            body[*field] = value.clone();
         }
     }
 }

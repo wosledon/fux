@@ -5,11 +5,11 @@ applyTo: ["frontend/src/**"]
 
 # 前端约定（React 19 + MUI + TanStack Query）
 
-代码风格靠约定维持（无 ESLint/Prettier）：2 空格缩进、**无分号**、单引号、`const fn = async () => {}`、中文 UI 文案与注释。`npm run build`（tsc 双检 + vite build）是唯一门禁，提交前必须通过。
+代码风格由 ESLint + Prettier 维持：2 空格缩进、**无分号**、单引号、`const fn = async () => {}`、中文 UI 文案与注释。提交前必须通过 `npm run lint`、`npm run format:check` 和 `npm run build`（tsc 双检 + vite build）。
 
 ## 页面与路由
 
-- 页面放 `frontend/src/pages/XxxPage.tsx`，默认导出 `export default function XxxPage()`；路由在 `src/App.tsx` 注册。
+- 页面放 `frontend/src/pages/XxxPage.tsx`，默认导出 `export default function XxxPage()`；路由在 `src/App.tsx` 注册，业务页面使用 `React.lazy` 懒加载。
 - 工作区内页面必须挂在 `/ws/:wsId` 子路由下，用 `const { wsId, role } = useOutletContext<WsCtx>()` 取上下文（**不要**用 `useParams` 读 wsId）。`WsCtx` 从 `./WorkspaceLayout` 当 `import type` 引入。
 - 角色控制 `const isAdmin = role === 'owner' || role === 'admin'` 只用于隐藏按钮，权限以后端为准。
 
@@ -29,7 +29,7 @@ applyTo: ["frontend/src/**"]
 
 ## 实时与看板
 
-- 任务时间线：`new EventSource(taskEventsUrl(taskId, 0))`，按 `seq` 去重追加到本地 `useState<Envelope[]>`；`task.*` / `pr.*` / `comment.added` 时 invalidate 相关 query。cleanup 必须 `es.close()`。
+- 任务时间线：`new EventSource(taskEventsUrl(taskId, 0))`，按 `seq` 去重；流式文本分片应合并，事件批量 flush 并设置上限，避免逐 token 复制大数组。`task.*` / `pr.*` / `workflow.*` / `comment.added` 时防抖 invalidate 相关 query。cleanup 必须 `es.close()` 并清理定时器。
 - Create 模式下 `useEffect` 执行两次导致的双连接是正常的，不要加守卫。
 - 状态流转必须带 `expectedVersion: task.version`（后端乐观锁，冲突返回 409）。
 - 看板拖拽在 `pages/BoardPage.tsx`：业务规则集中在纯函数 `dropPlan(task, lane)`，落位分别映射到 `/transition`、`/unblock`、`PATCH { laneId }`，不要在 `onDragEnd` 里另写判断。

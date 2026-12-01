@@ -145,11 +145,11 @@ fn main() {
         // 对 agent → client 请求的响应（无 method）：ASK 的权限决策在此回到主循环
         if method.is_empty() {
             let resp_id = id.as_ref().and_then(|i| i.as_i64());
-            if let (Some(resp_id), Some(_)) = (resp_id, pending.as_ref()) {
-                if resp_id == PERM_REQUEST_ID {
-                    let p = pending.take().expect("pending 已取出");
-                    run_prompt(&cwd, &p.sid, &p.text, p.prompt_id, Some(true));
-                }
+            if let (Some(resp_id), Some(_)) = (resp_id, pending.as_ref())
+                && resp_id == PERM_REQUEST_ID
+            {
+                let p = pending.take().expect("pending 已取出");
+                run_prompt(&cwd, &p.sid, &p.text, p.prompt_id, Some(true));
             }
             continue;
         }

@@ -51,10 +51,10 @@ fn gates_for(agent: &Agent, ws: &Workspace) -> Gates {
             g.max_wall_secs = x;
         }
     };
-    if let Ok(v) = serde_json::from_str::<Value>(&ws.settings) {
-        if let Some(gates) = v.get("gates") {
-            apply(gates);
-        }
+    if let Ok(v) = serde_json::from_str::<Value>(&ws.settings)
+        && let Some(gates) = v.get("gates")
+    {
+        apply(gates);
     }
     if let Ok(v) = serde_json::from_str::<Value>(&agent.gates) {
         apply(&v);

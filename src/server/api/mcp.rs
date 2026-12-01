@@ -1,31 +1,57 @@
-use crate::server::auth::{require, AuthUser};
+use crate::server::SharedState;
+use crate::server::auth::{AuthUser, require};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::models::McpServer;
 use crate::server::secrets;
-use crate::server::SharedState;
-use actix_web::{web, HttpResponse};
+use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
 
 async fn load(state: &SharedState, id: &str) -> ApiResult<McpServer> {
-    Ok(sqlx::query_as::<_, McpServer>("SELECT * FROM mcp_servers WHERE id = ?").bind(id).fetch_one(&state.db).await?)
+    Ok(
+        sqlx::query_as::<_, McpServer>("SELECT * FROM mcp_servers WHERE id = ?")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?,
+    )
 }
 
 /// env/headers 解密后的 JSON（供运行时透传给 CLI）。
 pub fn env_plain(m: &McpServer) -> serde_json::Value {
-    if m.env_json.is_empty() { return json!({}); }
+    if m.env_json.is_empty() {
+        return json!({});
+    }
     match secrets::decrypt(&m.env_json) {
         Ok(s) => serde_json::from_str(&s).unwrap_or(json!({})),
         Err(_) => json!({}),
     }
 }
 
-async fn list(state: SharedState, user: AuthUser, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn list(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let ws_id = path.into_inner();
     require(&state.db, &ws_id, &user.id, "member").await?;
-    let rows = sqlx::query_as::<_, McpServer>("SELECT * FROM mcp_servers WHERE workspace_id = ? ORDER BY name").bind(&ws_id).fetch_all(&state.db).await?;
+    let rows = sqlx::query_as::<_, McpServer>(
+        "SELECT * FROM mcp_servers WHERE workspace_id = ? ORDER BY name",
+    )
+    .bind(&ws_id)
+    .fetch_all(&state.db)
+    .await?;
     // 不回传密钥明文
-    let out: Vec<_> = rows.into_iter().map(|mut m| { m.env_json = if m.env_json.is_empty() { "{}".into() } else { "<encrypted>".into() }; m }).collect();
+    let out: Vec<_> = rows
+        .into_iter()
+        .map(|mut m| {
+            m.env_json = if m.env_json.is_empty() {
+                "{}".into()
+            } else {
+                "<encrypted>".into()
+            };
+            m
+        })
+        .collect();
     Ok(HttpResponse::Ok().json(out))
 }
 
@@ -40,7 +66,12 @@ struct McpReq {
     env: Option<serde_json::Value>,
 }
 
-async fn create(state: SharedState, user: AuthUser, path: web::Path<String>, body: web::Json<McpReq>) -> ApiResult<HttpResponse> {
+async fn create(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<McpReq>,
+) -> ApiResult<HttpResponse> {
     let ws_id = path.into_inner();
     require(&state.db, &ws_id, &user.id, "admin").await?;
     if !["stdio", "sse", "http"].contains(&body.transport.as_str()) {
@@ -53,7 +84,9 @@ async fn create(state: SharedState, user: AuthUser, path: web::Path<String>, bod
         return Err(ApiError::bad_request("sse/http 需要 url"));
     }
     let env_enc = match &body.env {
-        Some(v) if !v.as_object().map(|o| o.is_empty()).unwrap_or(true) => secrets::encrypt(&v.to_string())?,
+        Some(v) if !v.as_object().map(|o| o.is_empty()).unwrap_or(true) => {
+            secrets::encrypt(&v.to_string())?
+        }
         _ => String::new(),
     };
     let id = crate::new_id();
@@ -68,7 +101,11 @@ async fn create(state: SharedState, user: AuthUser, path: web::Path<String>, bod
     Ok(HttpResponse::Ok().json(m))
 }
 
-async fn probe(state: SharedState, user: AuthUser, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn probe(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
     let m = load(&state, &id).await?;
     require(&state.db, &m.workspace_id, &user.id, "member").await?;
@@ -84,15 +121,26 @@ async fn probe(state: SharedState, user: AuthUser, path: web::Path<String>) -> A
         }
     };
     let status = if ok { "ok" } else { "unavailable" };
-    sqlx::query("UPDATE mcp_servers SET status = ? WHERE id = ?").bind(status).bind(&id).execute(&state.db).await?;
+    sqlx::query("UPDATE mcp_servers SET status = ? WHERE id = ?")
+        .bind(status)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     Ok(HttpResponse::Ok().json(json!({ "ok": ok, "message": msg, "status": status })))
 }
 
-async fn delete(state: SharedState, user: AuthUser, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn delete(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
     let m = load(&state, &id).await?;
     require(&state.db, &m.workspace_id, &user.id, "admin").await?;
-    sqlx::query("DELETE FROM mcp_servers WHERE id = ?").bind(&id).execute(&state.db).await?;
+    sqlx::query("DELETE FROM mcp_servers WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     Ok(HttpResponse::Ok().json(json!({ "ok": true })))
 }
 

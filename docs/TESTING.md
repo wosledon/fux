@@ -2,30 +2,41 @@
 
 本文只写「怎么跑、怎么加」；功能需求见 [PRD.md](PRD.md)，命令速查见 [AGENTS.md](../AGENTS.md)。
 
-## 现有测试（共 15 个：8 单元 + 7 集成）
+## 现有测试（共 39 个：21 单元 + 18 集成）
 
-| 位置                       | 名称                                    | 覆盖                                                                                |
-| -------------------------- | --------------------------------------- | ----------------------------------------------------------------------------------- |
-| `tests/api.rs`             | `auth_workspace_and_rbac`               | 建卡 / 非法转移 409 / 用户认领 403 / 邀请码一次性 / member 越权 403 / 事件 seq 递增 |
-| `tests/api.rs`             | `review_rework_archive_loop`            | 未合并批准 409 → `manualConfirm` → 评论返工 → 置 merged 后批准 → 归档               |
-| `tests/api.rs`             | `e2e_mock_agent_delivery`               | 真实拉起 mock agent：认领 → 时间线事件 → git 提交 → 审核中                          |
-| `tests/api.rs`             | `e2e_interrupt_retry_then_block`        | 中断自动重试 2 次后阻塞                                                             |
-| `tests/api.rs`             | `watchdog_loop_trip`                    | 5 条相同工具调用触发质量阀熔断                                                      |
-| `tests/api.rs`             | `assistant_sessions_and_chat`           | 助理无智能体拦截、多会话创建、SSE 流式对话、消息列表、重命名与删除                  |
-| `tests/api.rs`             | `workflow_dag_run_and_rewind`           | 工作流 DAG 校验、两节点自动推进、节点产物、交付生成、驳回重跑、从节点返工           |
-| `src/server/domain.rs`     | `transition_table` / `user_permissions` | T1–T11 合法性与用户子集                                                             |
-| `src/server/workflow.rs`   | `validate_dag` / `readiness_and_sinks`  | DAG 校验、就绪判定、汇点与下游集                                                    |
-| `src/git.rs`               | 单元测试                                | PR/MR 链接推导等纯函数                                                              |
-| `src/server/secrets.rs`    | `roundtrip`                             | AES-256-GCM 加解密                                                                  |
-| `src/cmd/fux_mcp_tools.rs` | `exposes_workspace_management_tools`    | 内置 MCP 工具清单、必选工具与重名检查                                               |
-| `src/server/gitflow.rs`    | `finish_run_ignores_deleted_run`        | 任务删除后迟到的 Run 结束回调被忽略                                                 |
+| 位置                       | 名称                                             | 覆盖                                                                                 |
+| -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `tests/api.rs`             | `auth_workspace_and_rbac`                        | 建卡 / 非法转移 409 / 用户认领 403 / 邀请码一次性 / member 越权 403 / 事件 seq 递增 |
+| `tests/api.rs`             | `review_rework_archive_loop`                     | 未合并批准 409 → `manualConfirm` → 评论返工 → 置 merged 后批准 → 归档                |
+| `tests/api.rs`             | `e2e_mock_agent_delivery`                        | 真实拉起 mock agent：认领 → 时间线事件 → git 提交 → 审核中                          |
+| `tests/api.rs`             | `e2e_interrupt_retry_then_block`                 | 中断自动重试 2 次后阻塞                                                            |
+| `tests/api.rs`             | `watchdog_loop_trip`                             | 10 次相同工具调用触发质量阀熔断                                                   |
+| `tests/api.rs`             | `assistant_sessions_and_chat`                    | 助理无智能体拦截、多会话创建、SSE 流式对话、消息列表、重命名与删除                  |
+| `tests/api.rs`             | `workflow_dag_run_and_rewind`                    | 工作流 DAG 校验、两节点自动推进、节点产物、交付生成、驳回重跑、从节点返工          |
+| `tests/api.rs`             | `workflow_condition_executes_only_the_selected_branch` | 条件节点只执行命中分支，未命中独占下游自动跳过并收敛审核                          |
+| `tests/api.rs`             | `task_references_must_belong_to_the_same_workspace` | 项目、智能体、类型、泳道跨工作区引用拒绝                                           |
+| `tests/api.rs`             | `unblocking_normal_task_returns_to_ready_instead_of_stuck_in_progress` | 普通任务解除阻塞后重新排队，不进入无 Run 的进行中状态              |
+| `tests/api.rs`             | `concurrent_transitions_respect_expected_version` | 并发状态转移同一版本只能成功一次                                                   |
+| `src/server/domain.rs`     | `transition_table` / `user_permissions`          | T1–T11 合法性与用户子集                                                             |
+| `src/server/workflow.rs`   | `validate_dag` / `readiness_and_sinks`            | DAG 校验、就绪判定、汇点与下游集                                                   |
+| `src/server/workflow.rs`   | `condition_*`                                     | 条件分支真实结果门控、cases 边环检测与返工下游                                     |
+| `src/git.rs`               | 单元测试                                         | PR/MR 链接推导、相对路径 worktree                                                  |
+| `src/server/secrets.rs`    | `roundtrip`                                      | AES-256-GCM 加解密                                                                 |
+| `src/server/gitflow.rs`    | `summary_truncation_keeps_utf8_boundaries`        | 中文摘要按 UTF-8 边界截断                                                          |
+| `src/cmd/fux_mcp_tools.rs` | `exposes_workspace_management_tools`             | 内置 MCP 工具清单、必选工具与重名检查                                              |
+| `src/server/gitflow.rs`    | `finish_run_ignores_deleted_run`                 | 任务删除后迟到的 Run 结束回调被忽略                                                |
 
 ```powershell
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
 cargo test                                                     # 全部
 cargo test --test api                                          # 只跑集成
 cargo test --test api e2e_mock_agent_delivery -- --nocapture    # 单个 + 打印输出
 cargo test --lib transition_table                              # 单个单测
-cd frontend; npm run build                                     # 前端唯一门禁（无测试框架）
+cd frontend; npm run lint                                     # ESLint
+cd frontend; npm run format:check                              # Prettier
+cd frontend; npm run build                                     # tsc 双检 + vite build
+cd frontend; npm audit --omit=dev                              # 生产依赖审计
 ```
 
 ## 集成测试约定（`tests/api.rs`）
@@ -46,4 +57,4 @@ cd frontend; npm run build                                     # 前端唯一门
 1. 需要前置数据时复用 `register` / `create_ws`，不要跨用例共享状态。
 2. 涉及时间/租约的断言不要 `sleep` 猜时间，直接读库或用 `watchdog::scan_once` 这类可手动触发的入口。
 3. 新增默认泳道 / 默认任务类型会破坏 `create_ws` 的「7 条泳道」断言，同步修改。
-4. 前端改动没有自动化测试兜底，改动后至少跑 `npm run build` 并按 `README.md` 的 5 分钟演示路径手测一遍关键流程。
+4. 前端目前没有组件测试框架，改动后至少跑 `npm run lint`、`npm run format:check`、`npm run build`，并按 `README.md` 的 5 分钟演示路径手测关键流程。

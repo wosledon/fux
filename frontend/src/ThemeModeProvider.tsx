@@ -4,7 +4,10 @@ import type { PaletteMode } from '@mui/material/styles'
 import { createAppTheme } from './theme'
 
 const STORAGE_KEY = 'fux-color-mode'
-const ColorModeCtx = createContext<{ mode: PaletteMode; toggleMode: () => void }>({ mode: 'light', toggleMode: () => {} })
+const ColorModeCtx = createContext<{ mode: PaletteMode; toggleMode: () => void }>({
+  mode: 'light',
+  toggleMode: () => {},
+})
 
 function initialMode(): PaletteMode {
   const saved = window.localStorage.getItem(STORAGE_KEY)
@@ -15,7 +18,10 @@ function initialMode(): PaletteMode {
 export function AppThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setMode] = useState<PaletteMode>(initialMode)
   const theme = useMemo(() => createAppTheme(mode), [mode])
-  const value = useMemo(() => ({ mode, toggleMode: () => setMode(m => m === 'dark' ? 'light' : 'dark') }), [mode])
+  const value = useMemo(
+    () => ({ mode, toggleMode: () => setMode((m) => (m === 'dark' ? 'light' : 'dark')) }),
+    [mode],
+  )
 
   useEffect(() => {
     window.localStorage.setItem(STORAGE_KEY, mode)

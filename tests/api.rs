@@ -20,6 +20,7 @@ async fn setup() -> Ctx {
         broadcast,
         nodes: NodeRegistry::default(),
         local_runs: Mutex::new(std::collections::HashMap::new()),
+        project_locks: Mutex::new(std::collections::HashMap::new()),
         assistant_pool: Default::default(),
         api_base: "http://127.0.0.1:8080".into(),
     });
@@ -1607,4 +1608,297 @@ async fn assistant_respects_permission_policy() {
     );
     assert!(body.contains("权限已处理"), "mock 应收到拒绝决策: {body}");
     assert!(body.contains("\"type\":\"done\""), "流应正常收尾: {body}");
+}
+
+#[actix_web::test]
+async fn workflow_condition_executes_only_the_selected_branch() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "condition-owner").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let mock_bin = env!("CARGO_BIN_EXE_fux-mock-agent");
+    let (_, cli) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/cli-entries")
+                .set_json(json!({
+                    "workspaceId": ws, "name": "MockCondition", "command": mock_bin, "args": []
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(
+                    json!({ "name": "条件智能体", "cliEntryId": cli["id"], "policy": "full_auto" }),
+                ),
+            &owner,
+        ),
+    )
+    .await;
+    let aid = agent["id"].as_str().unwrap();
+    let (s, wf) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "条件分支",
+                    "variables": [{ "key": "mode", "label": "模式", "default": "safe" }],
+                    "stages": [
+                        {
+                            "key": "gate", "name": "判断模式", "kind": "condition", "agentId": "",
+                            "condition": { "left": "mode", "op": "eq", "right": "safe" },
+                            "cases": { "true": "safe-path", "false": "fast-path" }
+                        },
+                        { "key": "safe-path", "name": "安全路径", "agentId": aid, "dependsOn": [] },
+                        { "key": "fast-path", "name": "快速路径", "agentId": aid, "dependsOn": [] }
+                    ]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{wf}");
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/api/v1/workflows/{}/run",
+                    wf["id"].as_str().unwrap()
+                ))
+                .set_json(json!({ "title": "条件任务", "variables": { "mode": "safe" } })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task}");
+    let tid = task["id"].as_str().unwrap().to_string();
+    scheduler::spawn(ctx.state.clone());
+
+    let mut status = String::new();
+    for _ in 0..120 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        status = fux::server::domain::load_task(&ctx.state, &tid)
+            .await
+            .unwrap()
+            .status;
+        if status == "review" || status == "blocked" {
+            break;
+        }
+    }
+    assert_eq!(status, "review", "命中分支完成后应收敛到审核");
+    let runs = sqlx::query_as::<_, fux::server::models::Run>(
+        "SELECT * FROM runs WHERE task_id = ? ORDER BY started_at, rowid",
+    )
+    .bind(&tid)
+    .fetch_all(&ctx.state.db)
+    .await
+    .unwrap();
+    let state = |key: &str| {
+        runs.iter()
+            .find(|run| run.stage_key.as_deref() == Some(key))
+            .map(|run| (run.status.as_str(), run.stop_reason.as_deref()))
+    };
+    assert_eq!(state("gate"), Some(("skipped", Some("true"))));
+    assert_eq!(
+        state("safe-path").map(|(status, _)| status),
+        Some("finished")
+    );
+    assert_eq!(
+        state("fast-path"),
+        Some(("skipped", Some("condition_branch")))
+    );
+}
+
+#[actix_web::test]
+async fn task_references_must_belong_to_the_same_workspace() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner_a = register(&app, "refs-a").await;
+    let owner_b = register(&app, "refs-b").await;
+    let (_ws_a, board_a) = create_ws(&app, &owner_a).await;
+    let (ws_b, board_b) = create_ws(&app, &owner_b).await;
+
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws_b}/projects"))
+                .set_json(json!({
+                    "name": "B 的项目",
+                    "kind": "local",
+                    "localPath": ctx._dir.path().to_string_lossy()
+                })),
+            &owner_b,
+        ),
+    )
+    .await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws_b}/agents"))
+                .set_json(json!({ "name": "B 的智能体", "cliEntryId": "cli-mock" })),
+            &owner_b,
+        ),
+    )
+    .await;
+    let (_, task_type) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws_b}/task-types"))
+                .set_json(json!({ "name": "B 的类型" })),
+            &owner_b,
+        ),
+    )
+    .await;
+    let (_, board_b_data) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/workspaces/{ws_b}/board")),
+            &owner_b,
+        ),
+    )
+    .await;
+    let foreign_lane = board_b_data["lanes"][0]["id"].as_str().unwrap();
+
+    for body in [
+        json!({ "boardId": board_a, "title": "跨区项目", "projectId": project["id"] }),
+        json!({ "boardId": board_a, "title": "跨区智能体", "assigneeAgentId": agent["id"] }),
+        json!({ "boardId": board_a, "title": "跨区类型", "typeId": task_type["id"] }),
+    ] {
+        let (s, v) = call(
+            &app,
+            auth(
+                test::TestRequest::post()
+                    .uri("/api/v1/tasks")
+                    .set_json(body),
+                &owner_a,
+            ),
+        )
+        .await;
+        assert_eq!(s, 400, "跨工作区引用应被拒绝: {v}");
+    }
+
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/tasks")
+                .set_json(json!({ "boardId": board_a, "title": "本区任务" })),
+            &owner_a,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let tid = task["id"].as_str().unwrap();
+    for body in [
+        json!({ "projectId": project["id"] }),
+        json!({ "assigneeAgentId": agent["id"] }),
+        json!({ "laneId": foreign_lane }),
+    ] {
+        let (s, v) = call(
+            &app,
+            auth(
+                test::TestRequest::patch()
+                    .uri(&format!("/api/v1/tasks/{tid}"))
+                    .set_json(body),
+                &owner_a,
+            ),
+        )
+        .await;
+        assert_eq!(s, 400, "修改跨工作区引用应被拒绝: {v}");
+    }
+    assert_eq!(board_b, board_b_data["board"]["id"].as_str().unwrap());
+}
+
+#[actix_web::test]
+async fn unblocking_normal_task_returns_to_ready_instead_of_stuck_in_progress() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "unblock-normal").await;
+    let (_ws, board) = create_ws(&app, &owner).await;
+    let (_, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/tasks")
+                .set_json(json!({ "boardId": board, "title": "解除阻塞" })),
+            &owner,
+        ),
+    )
+    .await;
+    let tid = task["id"].as_str().unwrap();
+    fux::server::domain::move_task(&ctx.state, tid, "ready", "system", Default::default())
+        .await
+        .unwrap();
+    fux::server::domain::move_task(&ctx.state, tid, "in_progress", "system", Default::default())
+        .await
+        .unwrap();
+    fux::server::domain::move_task(
+        &ctx.state,
+        tid,
+        "blocked",
+        "system",
+        fux::server::domain::MoveOpts {
+            reason: Some("测试阻塞".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let (s, v) = call(
+        &app,
+        auth(
+            test::TestRequest::post().uri(&format!("/api/v1/tasks/{tid}/unblock")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(
+        v["status"], "ready",
+        "普通任务应重新排队，而不是无 Run 的进行中"
+    );
+}
+
+#[actix_web::test]
+async fn concurrent_transitions_respect_expected_version() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "optimistic-lock").await;
+    let (_ws, board) = create_ws(&app, &owner).await;
+    let (_, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/tasks")
+                .set_json(json!({ "boardId": board, "title": "并发转移" })),
+            &owner,
+        ),
+    )
+    .await;
+    let tid = task["id"].as_str().unwrap().to_string();
+    let version = task["version"].as_i64().unwrap();
+    let make_opts = || fux::server::domain::MoveOpts {
+        expected_version: Some(version),
+        ..Default::default()
+    };
+    let (a, b) = tokio::join!(
+        fux::server::domain::move_task(&ctx.state, &tid, "ready", "system", make_opts()),
+        fux::server::domain::move_task(&ctx.state, &tid, "ready", "system", make_opts())
+    );
+    assert!(
+        a.is_ok() ^ b.is_ok(),
+        "同一版本只能成功一次: a={a:?}, b={b:?}"
+    );
 }

@@ -1,13 +1,18 @@
-use crate::server::auth::{require, AuthUser};
+use crate::server::SharedState;
+use crate::server::auth::{AuthUser, require};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::models::{Agent, Skill};
-use crate::server::SharedState;
-use actix_web::{web, HttpResponse};
+use actix_web::{HttpResponse, web};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub async fn load_agent(state: &SharedState, id: &str) -> ApiResult<Agent> {
-    Ok(sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE id = ?").bind(id).fetch_one(&state.db).await?)
+    Ok(
+        sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE id = ?")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?,
+    )
 }
 
 /// 读取智能体授权的 SKILL（运行时写入工作目录并在提示词中引用）。
@@ -48,7 +53,9 @@ pub async fn mcp_configs(state: &SharedState, agent_id: &str) -> ApiResult<Vec<V
                             .collect()
                     })
                     .unwrap_or_default();
-                out.push(json!({ "name": m.name, "command": m.command, "args": args, "env": env_arr }));
+                out.push(
+                    json!({ "name": m.name, "command": m.command, "args": args, "env": env_arr }),
+                );
             } else {
                 let headers: Vec<Value> = env
                     .as_object()
@@ -66,20 +73,39 @@ pub async fn mcp_configs(state: &SharedState, agent_id: &str) -> ApiResult<Vec<V
 }
 
 async fn agent_json(state: &SharedState, a: &Agent) -> ApiResult<Value> {
-    let skill_ids: Vec<String> = sqlx::query_scalar("SELECT skill_id FROM agent_skills WHERE agent_id = ?").bind(&a.id).fetch_all(&state.db).await?;
-    let mcp: Vec<(String, String)> = sqlx::query_as("SELECT mcp_server_id, tool_whitelist FROM agent_mcp_servers WHERE agent_id = ?").bind(&a.id).fetch_all(&state.db).await?;
+    let skill_ids: Vec<String> =
+        sqlx::query_scalar("SELECT skill_id FROM agent_skills WHERE agent_id = ?")
+            .bind(&a.id)
+            .fetch_all(&state.db)
+            .await?;
+    let mcp: Vec<(String, String)> = sqlx::query_as(
+        "SELECT mcp_server_id, tool_whitelist FROM agent_mcp_servers WHERE agent_id = ?",
+    )
+    .bind(&a.id)
+    .fetch_all(&state.db)
+    .await?;
     let mut v = serde_json::to_value(a).unwrap();
     v["skillIds"] = json!(skill_ids);
     v["mcpServers"] = json!(mcp.iter().map(|(id, wl)| json!({ "id": id, "toolWhitelist": serde_json::from_str::<Value>(wl).unwrap_or(json!([])) })).collect::<Vec<_>>());
     Ok(v)
 }
 
-async fn list(state: SharedState, user: AuthUser, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn list(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let ws_id = path.into_inner();
     require(&state.db, &ws_id, &user.id, "member").await?;
-    let rows = sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE workspace_id = ? ORDER BY name").bind(&ws_id).fetch_all(&state.db).await?;
+    let rows =
+        sqlx::query_as::<_, Agent>("SELECT * FROM agents WHERE workspace_id = ? ORDER BY name")
+            .bind(&ws_id)
+            .fetch_all(&state.db)
+            .await?;
     let mut out = vec![];
-    for a in rows { out.push(agent_json(&state, &a).await?); }
+    for a in rows {
+        out.push(agent_json(&state, &a).await?);
+    }
     Ok(HttpResponse::Ok().json(out))
 }
 
@@ -101,17 +127,30 @@ struct AgentReq {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct McpGrant { id: String, tool_whitelist: Option<Vec<String>> }
+struct McpGrant {
+    id: String,
+    tool_whitelist: Option<Vec<String>>,
+}
 
 async fn save_grants(state: &SharedState, agent_id: &str, body: &AgentReq) -> ApiResult<()> {
     if let Some(skills) = &body.skill_ids {
-        sqlx::query("DELETE FROM agent_skills WHERE agent_id = ?").bind(agent_id).execute(&state.db).await?;
+        sqlx::query("DELETE FROM agent_skills WHERE agent_id = ?")
+            .bind(agent_id)
+            .execute(&state.db)
+            .await?;
         for s in skills {
-            sqlx::query("INSERT OR IGNORE INTO agent_skills (agent_id, skill_id) VALUES (?,?)").bind(agent_id).bind(s).execute(&state.db).await?;
+            sqlx::query("INSERT OR IGNORE INTO agent_skills (agent_id, skill_id) VALUES (?,?)")
+                .bind(agent_id)
+                .bind(s)
+                .execute(&state.db)
+                .await?;
         }
     }
     if let Some(mcps) = &body.mcp_servers {
-        sqlx::query("DELETE FROM agent_mcp_servers WHERE agent_id = ?").bind(agent_id).execute(&state.db).await?;
+        sqlx::query("DELETE FROM agent_mcp_servers WHERE agent_id = ?")
+            .bind(agent_id)
+            .execute(&state.db)
+            .await?;
         for m in mcps {
             sqlx::query("INSERT OR IGNORE INTO agent_mcp_servers (agent_id, mcp_server_id, tool_whitelist) VALUES (?,?,?)")
                 .bind(agent_id).bind(&m.id)
@@ -122,11 +161,21 @@ async fn save_grants(state: &SharedState, agent_id: &str, body: &AgentReq) -> Ap
     Ok(())
 }
 
-async fn create(state: SharedState, user: AuthUser, path: web::Path<String>, body: web::Json<AgentReq>) -> ApiResult<HttpResponse> {
+async fn create(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<AgentReq>,
+) -> ApiResult<HttpResponse> {
     let ws_id = path.into_inner();
     require(&state.db, &ws_id, &user.id, "admin").await?;
-    let cli = sqlx::query_scalar::<_, String>("SELECT id FROM cli_entries WHERE id = ?").bind(&body.cli_entry_id).fetch_optional(&state.db).await?;
-    if cli.is_none() { return Err(ApiError::bad_request("CLI 条目不存在")); }
+    let cli = sqlx::query_scalar::<_, String>("SELECT id FROM cli_entries WHERE id = ?")
+        .bind(&body.cli_entry_id)
+        .fetch_optional(&state.db)
+        .await?;
+    if cli.is_none() {
+        return Err(ApiError::bad_request("CLI 条目不存在"));
+    }
     let id = crate::new_id();
     sqlx::query("INSERT INTO agents (id, workspace_id, name, cli_entry_id, model, reasoning_effort, system_prompt, policy, gates, max_concurrent, match_tags) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&ws_id).bind(&body.name).bind(&body.cli_entry_id)
@@ -142,7 +191,12 @@ async fn create(state: SharedState, user: AuthUser, path: web::Path<String>, bod
     Ok(HttpResponse::Ok().json(agent_json(&state, &load_agent(&state, &id).await?).await?))
 }
 
-async fn patch(state: SharedState, user: AuthUser, path: web::Path<String>, body: web::Json<AgentReq>) -> ApiResult<HttpResponse> {
+async fn patch(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<AgentReq>,
+) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
     let a = load_agent(&state, &id).await?;
     require(&state.db, &a.workspace_id, &user.id, "admin").await?;
@@ -161,21 +215,39 @@ async fn patch(state: SharedState, user: AuthUser, path: web::Path<String>, body
 }
 
 #[derive(Deserialize)]
-struct PauseReq { paused: bool }
+struct PauseReq {
+    paused: bool,
+}
 
-async fn pause(state: SharedState, user: AuthUser, path: web::Path<String>, body: web::Json<PauseReq>) -> ApiResult<HttpResponse> {
+async fn pause(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<PauseReq>,
+) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
     let a = load_agent(&state, &id).await?;
     require(&state.db, &a.workspace_id, &user.id, "admin").await?;
-    sqlx::query("UPDATE agents SET paused = ? WHERE id = ?").bind(body.paused as i64).bind(&id).execute(&state.db).await?;
+    sqlx::query("UPDATE agents SET paused = ? WHERE id = ?")
+        .bind(body.paused as i64)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     Ok(HttpResponse::Ok().json(json!({ "ok": true })))
 }
 
-async fn delete(state: SharedState, user: AuthUser, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn delete(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
     let a = load_agent(&state, &id).await?;
     require(&state.db, &a.workspace_id, &user.id, "admin").await?;
-    sqlx::query("DELETE FROM agents WHERE id = ?").bind(&id).execute(&state.db).await?;
+    sqlx::query("DELETE FROM agents WHERE id = ?")
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     Ok(HttpResponse::Ok().json(json!({ "ok": true })))
 }
 

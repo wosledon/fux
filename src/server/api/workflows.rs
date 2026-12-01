@@ -236,6 +236,16 @@ async fn run(
         .iter()
         .map(|tag| workflow::render_template(tag, &inputs))
         .collect();
+    crate::server::api::tasks::validate_task_refs(
+        &state,
+        &wf.workspace_id,
+        &board_id,
+        body.type_id.as_deref(),
+        project_id.as_deref(),
+        None,
+        lane.as_ref().map(|lane| lane.id.as_str()),
+    )
+    .await?;
     let task_id = crate::new_id();
     sqlx::query(
         "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, workflow_id, workflow_inputs, title, content, status, lane_id, priority, tags, created_by) VALUES (?,?,?,?,?,?,?,?,?, 'ready', ?,?,?,?)",

@@ -5,6 +5,7 @@ use crate::server::error::{ApiError, ApiResult};
 use crate::server::events;
 use crate::server::models::{Lane, Task};
 use serde_json::json;
+use sqlx::SqliteConnection;
 
 pub fn lane_kind(status: &str) -> Option<&'static str> {
     match status {
@@ -76,6 +77,15 @@ pub async fn load_task(state: &AppState, task_id: &str) -> ApiResult<Task> {
     )
 }
 
+pub(crate) async fn load_task_in_tx(tx: &mut SqliteConnection, task_id: &str) -> ApiResult<Task> {
+    Ok(
+        sqlx::query_as::<_, Task>("SELECT * FROM tasks WHERE id = ?")
+            .bind(task_id)
+            .fetch_one(&mut *tx)
+            .await?,
+    )
+}
+
 pub async fn move_task(
     state: &AppState,
     task_id: &str,
@@ -83,13 +93,20 @@ pub async fn move_task(
     actor: &str,
     opts: MoveOpts,
 ) -> ApiResult<Task> {
-    let task = load_task(state, task_id).await?;
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let task = load_task_in_tx(&mut tx, task_id).await?;
     let from = task.status.clone();
+    // 普通任务没有“恢复 Run”的语义，解除阻塞后必须重新排队。
+    let to = if from == "blocked" && to == "in_progress" && task.workflow_id.is_none() {
+        "ready"
+    } else {
+        to
+    };
 
-    if let Some(v) = opts.expected_version {
-        if v != task.version {
-            return Err(ApiError::conflict("任务已被他人更新，请刷新后重试"));
-        }
+    if let Some(v) = opts.expected_version
+        && v != task.version
+    {
+        return Err(ApiError::conflict("任务已被他人更新，请刷新后重试"));
     }
     if from == to && to != "in_progress" {
         return Ok(task);
@@ -106,13 +123,13 @@ pub async fn move_task(
             let total: i64 =
                 sqlx::query_scalar("SELECT COUNT(*) FROM deliveries WHERE task_id = ?")
                     .bind(task_id)
-                    .fetch_one(&state.db)
+                    .fetch_one(&mut *tx)
                     .await?;
             let done: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM deliveries WHERE task_id = ? AND pr_state = 'merged'",
             )
             .bind(task_id)
-            .fetch_one(&state.db)
+            .fetch_one(&mut *tx)
             .await?;
             (total > 0 && done == total) || task.pr_state.as_deref() == Some("merged")
         } else {
@@ -125,12 +142,20 @@ pub async fn move_task(
         }
     }
 
-    // 工作流：驳回/完成返工只重跑汇点节点；解除阻塞时重置失败节点以便重新派发
+    let mut pending_events = Vec::new();
+    // 工作流：驳回/完成返工只重跑汇点节点；解除阻塞时重置失败节点以便重新派发。
     if task.workflow_id.is_some() {
         if (from == "review" || from == "done") && to == "ready" {
-            crate::server::workflow::reset_sinks_for_rework(state, task_id).await?;
-        } else if from == "blocked" {
-            crate::server::workflow::reset_failed_runs(state, task_id).await?;
+            if let Some(env) =
+                crate::server::workflow::reset_sinks_for_rework_in_tx(&mut tx, task_id).await?
+            {
+                pending_events.push(env);
+            }
+        } else if from == "blocked"
+            && let Some(env) =
+                crate::server::workflow::reset_failed_runs_in_tx(&mut tx, task_id).await?
+        {
+            pending_events.push(env);
         }
     }
 
@@ -149,27 +174,37 @@ pub async fn move_task(
         retry_count += 1;
     }
 
-    // 泳道解析：优先指定；in_progress 保留当前工作子泳道
+    if let Some(lane_id) = &opts.lane_id {
+        let lane_board: Option<String> =
+            sqlx::query_scalar("SELECT board_id FROM lanes WHERE id = ?")
+                .bind(lane_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        if lane_board.as_deref() != Some(task.board_id.as_str()) {
+            return Err(ApiError::bad_request("泳道不属于当前任务看板"));
+        }
+    }
+
+    // 泳道解析：优先指定；in_progress 保留当前工作子泳道。
     let lanes =
         sqlx::query_as::<_, Lane>("SELECT * FROM lanes WHERE board_id = ? ORDER BY position")
             .bind(&task.board_id)
-            .fetch_all(&state.db)
+            .fetch_all(&mut *tx)
             .await?;
     let lane_id = opts.lane_id.clone().or_else(|| {
-        if to == "in_progress" {
-            if let Some(cur) = &task.lane_id {
-                if lanes.iter().any(|l| &l.id == cur && l.kind == "work") {
-                    return Some(cur.clone());
-                }
-            }
+        if to == "in_progress"
+            && let Some(cur) = &task.lane_id
+            && lanes.iter().any(|l| &l.id == cur && l.kind == "work")
+        {
+            return Some(cur.clone());
         }
         lane_kind(to).and_then(|k| lanes.iter().find(|l| l.kind == k).map(|l| l.id.clone()))
     });
 
     let now = crate::now();
     let clear_lease = to != "in_progress";
-    sqlx::query(
-        "UPDATE tasks SET status=?, blocked_from=?, block_reason=?, lane_id=?, retry_count=?, version=version+1, updated_at=?, lease_run_id=CASE WHEN ? THEN NULL ELSE lease_run_id END, lease_expires_at=CASE WHEN ? THEN NULL ELSE lease_expires_at END WHERE id=?",
+    let changed = sqlx::query(
+        "UPDATE tasks SET status=?, blocked_from=?, block_reason=?, lane_id=?, retry_count=?, version=version+1, updated_at=?, lease_run_id=CASE WHEN ? THEN NULL ELSE lease_run_id END, lease_expires_at=CASE WHEN ? THEN NULL ELSE lease_expires_at END WHERE id=? AND version=? AND status=?",
     )
     .bind(to)
     .bind(&blocked_from)
@@ -180,20 +215,30 @@ pub async fn move_task(
     .bind(clear_lease)
     .bind(clear_lease)
     .bind(task_id)
-    .execute(&state.db)
+    .bind(task.version)
+    .bind(&from)
+    .execute(&mut *tx)
     .await?;
+    if changed.rows_affected() == 0 {
+        return Err(ApiError::conflict("任务已被他人更新，请刷新后重试"));
+    }
 
-    let updated = load_task(state, task_id).await?;
-    events::append(
-        &state.db,
-        &state.broadcast,
-        task_id,
-        "task.moved",
-        actor,
-        None,
-        json!({ "from": from, "to": to, "reason": opts.reason, "task": updated }),
-    )
-    .await?;
+    let updated = load_task_in_tx(&mut tx, task_id).await?;
+    pending_events.push(
+        events::append_in_tx(
+            &mut tx,
+            task_id,
+            "task.moved",
+            actor,
+            None,
+            json!({ "from": from, "to": to, "reason": opts.reason, "task": updated }),
+        )
+        .await?,
+    );
+    tx.commit().await?;
+    for env in pending_events {
+        events::publish(&state.broadcast, env);
+    }
     Ok(updated)
 }
 

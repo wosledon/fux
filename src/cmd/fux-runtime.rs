@@ -6,7 +6,7 @@ use fux::proto::{Capabilities, RuntimeMsg, ServerMsg, probe_clis};
 use fux::runner::{RunOutcome, RunSink, RunSpec};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -97,7 +97,7 @@ fn reconnect_delay(attempt: u32) -> u64 {
 }
 
 /// 维持一次节点通道；返回 false 表示节点已删除，不应继续重连。
-async fn run_connection(server: &str, token: &str, data_dir: &PathBuf) -> anyhow::Result<bool> {
+async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::Result<bool> {
     // 2. 出站 WS 长连接
     let ws_url = format!(
         "{}/api/v1/node-channel?token={token}",
@@ -138,7 +138,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &PathBuf) -> anyhow
             loop {
                 let load = active.load(std::sync::atomic::Ordering::Relaxed);
                 let _ = tx.send(RuntimeMsg::Heartbeat { load });
-                if tick % 6 == 0 {
+                if tick.is_multiple_of(6) {
                     let capabilities = Capabilities {
                         os: std::env::consts::OS.to_string(),
                         clis: probe_clis(),
@@ -189,11 +189,11 @@ async fn run_connection(server: &str, token: &str, data_dir: &PathBuf) -> anyhow
                 let tx = tx.clone();
                 let perms = perms.clone();
                 let cancels = cancels.clone();
-                let data_dir = data_dir.clone();
+                let data_dir = data_dir.to_path_buf();
                 let active = active.clone();
                 active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::spawn(async move {
-                    execute_run(spec, tx, perms, cancels, data_dir).await;
+                    execute_run(*spec, tx, perms, cancels, data_dir).await;
                     active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 });
             }
@@ -229,7 +229,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &PathBuf) -> anyhow
     Ok(!removed)
 }
 
-async fn prepare_workdir(data_dir: &PathBuf, spec: &RunSpec) -> anyhow::Result<PathBuf> {
+async fn prepare_workdir(data_dir: &Path, spec: &RunSpec) -> anyhow::Result<PathBuf> {
     let wt = if spec.stage_key.is_empty() {
         git::worktree_dir(data_dir, &spec.task_id)
     } else {

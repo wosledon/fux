@@ -462,7 +462,11 @@ async fn execute_inner(
                 }
                 let message = format!("{e:#}");
                 if is_auth_error(&message) {
-                    sink.emit("auth_required", json!({ "message": &message, "cliKind": &spec.cli_kind })).await;
+                    sink.emit(
+                        "auth_required",
+                        json!({ "message": &message, "cliKind": &spec.cli_kind }),
+                    )
+                    .await;
                 }
                 break RunOutcome {
                     status: "failed".into(),
@@ -508,7 +512,11 @@ async fn execute_inner(
                     other => {
                         let message = format!("stopReason={other}");
                         if other == "auth_required" || is_auth_error(other) {
-                            sink.emit("auth_required", json!({ "message": &message, "cliKind": &spec.cli_kind })).await;
+                            sink.emit(
+                                "auth_required",
+                                json!({ "message": &message, "cliKind": &spec.cli_kind }),
+                            )
+                            .await;
                         }
                         break RunOutcome {
                             status: "failed".into(),
@@ -563,7 +571,12 @@ mod tests {
 
     #[test]
     fn detects_common_cli_auth_errors() {
-        for message in ["401 Unauthorized", "Authentication required", "not logged in", "请先登录"] {
+        for message in [
+            "401 Unauthorized",
+            "Authentication required",
+            "not logged in",
+            "请先登录",
+        ] {
             assert!(is_auth_error(message), "应识别认证错误: {message}");
         }
         assert!(!is_auth_error("git push failed"));

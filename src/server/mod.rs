@@ -51,6 +51,8 @@ pub struct AppState {
     pub nodes: NodeRegistry,
     /// 本地运行中的 Run → 取消信号
     pub local_runs: Mutex<HashMap<String, mpsc::UnboundedSender<()>>>,
+    /// 同一项目 mirror 的 git 操作互斥，避免并发 fetch/merge-base 抢锁。
+    pub project_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// AI 助理常驻 ACP 连接池（按工作区会话复用）
     pub assistant_pool: api::assistant::AssistantPool,
     pub api_base: String,
@@ -83,6 +85,7 @@ pub async fn run() -> anyhow::Result<()> {
         broadcast,
         nodes: NodeRegistry::default(),
         local_runs: Mutex::new(HashMap::new()),
+        project_locks: Mutex::new(HashMap::new()),
         assistant_pool: Default::default(),
         api_base: format!("http://127.0.0.1:{port}"),
     });

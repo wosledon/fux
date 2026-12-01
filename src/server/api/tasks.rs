@@ -7,6 +7,7 @@ use crate::server::models::{Lane, Run, Task};
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 
 pub struct NewTask {
     pub board_id: String,
@@ -21,7 +22,77 @@ pub struct NewTask {
     pub created_by: Option<String>,
 }
 
+/// 校验任务引用仍属于同一工作区/看板，避免跨工作区串用项目、智能体或泳道。
+pub async fn validate_task_refs(
+    state: &SharedState,
+    workspace_id: &str,
+    board_id: &str,
+    type_id: Option<&str>,
+    project_id: Option<&str>,
+    assignee_agent_id: Option<&str>,
+    lane_id: Option<&str>,
+) -> ApiResult<()> {
+    let board_ws: Option<String> =
+        sqlx::query_scalar("SELECT workspace_id FROM boards WHERE id = ?")
+            .bind(board_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if board_ws.as_deref() != Some(workspace_id) {
+        return Err(ApiError::bad_request("看板不属于当前工作区"));
+    }
+    if let Some(id) = type_id {
+        let ws: Option<String> =
+            sqlx::query_scalar("SELECT workspace_id FROM task_types WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await?;
+        if ws.as_deref() != Some(workspace_id) {
+            return Err(ApiError::bad_request("任务类型不属于当前工作区"));
+        }
+    }
+    if let Some(id) = project_id {
+        let ws: Option<String> =
+            sqlx::query_scalar("SELECT workspace_id FROM projects WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await?;
+        if ws.as_deref() != Some(workspace_id) {
+            return Err(ApiError::bad_request("项目不属于当前工作区"));
+        }
+    }
+    if let Some(id) = assignee_agent_id {
+        let ws: Option<String> = sqlx::query_scalar("SELECT workspace_id FROM agents WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+        if ws.as_deref() != Some(workspace_id) {
+            return Err(ApiError::bad_request("智能体不属于当前工作区"));
+        }
+    }
+    if let Some(id) = lane_id {
+        let lane_board: Option<String> =
+            sqlx::query_scalar("SELECT board_id FROM lanes WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&state.db)
+                .await?;
+        if lane_board.as_deref() != Some(board_id) {
+            return Err(ApiError::bad_request("泳道不属于当前任务看板"));
+        }
+    }
+    Ok(())
+}
+
 pub async fn create_task(state: &SharedState, n: NewTask) -> ApiResult<Task> {
+    validate_task_refs(
+        state,
+        &n.workspace_id,
+        &n.board_id,
+        n.type_id.as_deref(),
+        n.project_id.as_deref(),
+        n.assignee_agent_id.as_deref(),
+        None,
+    )
+    .await?;
     let lane: Option<Lane> = sqlx::query_as(
         "SELECT * FROM lanes WHERE board_id = ? AND kind = 'planning' ORDER BY position LIMIT 1",
     )
@@ -106,40 +177,72 @@ async fn list(
         .format("%Y-%m-%dT%H:%M:%S%.3fZ")
         .to_string();
     rows.retain(|t| t.status != "archived" || t.updated_at >= cutoff);
+
+    // 固定 4 次批量查询填充派生字段，避免随任务数量线性增长。
+    let comment_counts: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+        "SELECT e.task_id, COUNT(*) FROM task_events e JOIN tasks t ON t.id = e.task_id \
+         WHERE t.board_id = ? AND e.kind = 'comment.added' GROUP BY e.task_id",
+    )
+    .bind(&board.id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .collect();
+    let run_rows = sqlx::query_as::<_, (String, String, i64, i64)>(
+        "SELECT r.task_id, r.status, COUNT(*) OVER (PARTITION BY r.task_id), \
+         ROW_NUMBER() OVER (PARTITION BY r.task_id ORDER BY r.started_at DESC, r.rowid DESC) \
+         FROM runs r JOIN tasks t ON t.id = r.task_id WHERE t.board_id = ?",
+    )
+    .bind(&board.id)
+    .fetch_all(&state.db)
+    .await?;
+    let mut run_summaries = HashMap::new();
+    for (task_id, status, count, rn) in run_rows {
+        if rn == 1 {
+            run_summaries.insert(task_id, (status, count));
+        }
+    }
+    let stage_done: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+        "SELECT task_id, COUNT(*) FROM (\
+           SELECT r.task_id, r.stage_key, r.status, \
+             ROW_NUMBER() OVER (PARTITION BY r.task_id, r.stage_key ORDER BY r.started_at DESC, r.rowid DESC) AS rn \
+           FROM runs r JOIN tasks t ON t.id = r.task_id \
+           WHERE t.board_id = ? AND r.stage_key IS NOT NULL\
+         ) WHERE rn = 1 AND status IN ('finished','skipped') GROUP BY task_id",
+    )
+    .bind(&board.id)
+    .fetch_all(&state.db)
+    .await?
+    .into_iter()
+    .collect();
+    let workflow_rows = sqlx::query_as::<_, crate::server::models::Workflow>(
+        "SELECT * FROM workflows WHERE workspace_id = ?",
+    )
+    .bind(&board.workspace_id)
+    .fetch_all(&state.db)
+    .await?;
+    let workflow_map: HashMap<String, (String, i64)> = workflow_rows
+        .into_iter()
+        .filter_map(|wf| {
+            let stages = crate::server::workflow::parse_stages(&wf).ok()?;
+            Some((wf.id, (wf.name, stages.len() as i64)))
+        })
+        .collect();
+
     for t in rows.iter_mut() {
-        t.comment_count = Some(
-            sqlx::query_scalar(
-                "SELECT COUNT(*) FROM task_events WHERE task_id = ? AND kind = 'comment.added'",
-            )
-            .bind(&t.id)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0),
-        );
-        t.run_count = Some(
-            sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE task_id = ?")
-                .bind(&t.id)
-                .fetch_one(&state.db)
-                .await
-                .unwrap_or(0),
-        );
-        t.last_run_status = sqlx::query_scalar(
-            "SELECT status FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1",
-        )
-        .bind(&t.id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
-        let Some(wid) = &t.workflow_id else { continue };
-        if let Ok(wf) = crate::server::workflow::load(&state, wid).await {
-            let stages = crate::server::workflow::parse_stages(&wf).unwrap_or_default();
-            t.workflow_name = Some(wf.name.clone());
-            t.stage_total = Some(stages.len() as i64);
-            let done: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM (SELECT stage_key, status, ROW_NUMBER() OVER (PARTITION BY stage_key ORDER BY started_at DESC) AS rn FROM runs WHERE task_id = ? AND stage_key IS NOT NULL) WHERE rn = 1 AND status IN ('finished','skipped')",
-            ).bind(&t.id).fetch_one(&state.db).await.unwrap_or(0);
-            t.stage_done = Some(done);
+        t.comment_count = Some(comment_counts.get(&t.id).copied().unwrap_or(0));
+        if let Some((status, count)) = run_summaries.get(&t.id) {
+            t.last_run_status = Some(status.clone());
+            t.run_count = Some(*count);
+        } else {
+            t.run_count = Some(0);
+        }
+        if let Some(wid) = &t.workflow_id
+            && let Some((name, total)) = workflow_map.get(wid)
+        {
+            t.workflow_name = Some(name.clone());
+            t.stage_total = Some(*total);
+            t.stage_done = Some(stage_done.get(&t.id).copied().unwrap_or(0));
         }
     }
     Ok(HttpResponse::Ok().json(rows))
@@ -240,17 +343,27 @@ async fn patch(
 ) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
     let task = domain::load_task(&state, &id).await?;
-    let role = require(&state.db, &task.workspace_id, &user.id, "member").await?;
+    require(&state.db, &task.workspace_id, &user.id, "member").await?;
     if ["archived", "cancelled"].contains(&task.status.as_str()) {
         return Err(ApiError::conflict("已归档/已取消任务不可编辑"));
     }
+    validate_task_refs(
+        &state,
+        &task.workspace_id,
+        &task.board_id,
+        None,
+        body.project_id.as_deref(),
+        body.assignee_agent_id.as_deref(),
+        body.lane_id.as_deref(),
+    )
+    .await?;
     if let Some(lane_id) = &body.lane_id {
         let lane = sqlx::query_as::<_, Lane>("SELECT * FROM lanes WHERE id = ?")
             .bind(lane_id)
             .fetch_one(&state.db)
             .await?;
         let want = domain::lane_kind(&task.status).unwrap_or("work");
-        if lane.kind != want && role != "owner" && role != "admin" {
+        if lane.kind != want {
             return Err(ApiError::forbidden("跨状态移动请使用状态转移"));
         }
         sqlx::query("UPDATE tasks SET lane_id = ? WHERE id = ?")
@@ -448,16 +561,15 @@ async fn get_pr(
     let task = domain::load_task(&state, &id).await?;
     require(&state.db, &task.workspace_id, &user.id, "member").await?;
     let mut create_url = None;
-    if let Some(pid) = &task.project_id {
-        if let Ok(p) = crate::server::api::projects::load_project(&state, pid).await {
-            if let Some(remote) = &p.remote_url {
-                create_url = crate::git::pr_create_url(
-                    remote,
-                    task.branch.as_deref().unwrap_or(""),
-                    &p.default_branch,
-                );
-            }
-        }
+    if let Some(pid) = &task.project_id
+        && let Ok(p) = crate::server::api::projects::load_project(&state, pid).await
+        && let Some(remote) = &p.remote_url
+    {
+        create_url = crate::git::pr_create_url(
+            remote,
+            task.branch.as_deref().unwrap_or(""),
+            &p.default_branch,
+        );
     }
     Ok(HttpResponse::Ok().json(json!({
         "prUrl": task.pr_url, "prState": task.pr_state, "mergeCommit": task.merge_commit,

@@ -251,6 +251,7 @@ fn conn_fingerprint(
 }
 
 /// 建立一条常驻助理连接：启动 CLI、初始化、创建 ACP session，并挂上事件泵。
+#[allow(clippy::too_many_arguments)] // 连接配置集中传入，避免拆成多个易错参数组。
 async fn create_conn(
     tx: &mpsc::UnboundedSender<String>,
     cli: &CliEntry,

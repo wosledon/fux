@@ -2,8 +2,28 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  Box, Typography, Chip, IconButton, Tabs, Tab, TextField, Button, Divider, Alert, Paper,
-  Checkbox, FormControlLabel, Dialog, DialogTitle, DialogContent, DialogActions, Link, Tooltip, CircularProgress, LinearProgress, Collapse,
+  Box,
+  Typography,
+  Chip,
+  IconButton,
+  Tabs,
+  Tab,
+  TextField,
+  Button,
+  Divider,
+  Alert,
+  Paper,
+  Checkbox,
+  FormControlLabel,
+  Dialog,
+  DialogTitle,
+  DialogContent,
+  DialogActions,
+  Link,
+  Tooltip,
+  CircularProgress,
+  LinearProgress,
+  Collapse,
 } from '@mui/material'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import SendIcon from '@mui/icons-material/Send'
@@ -28,13 +48,38 @@ import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore'
 import UnfoldLessIcon from '@mui/icons-material/UnfoldLess'
 import PsychologyOutlinedIcon from '@mui/icons-material/PsychologyOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
-import { get, post, taskEventsUrl, parseJson, STATUS_LABEL, STAGE_LABEL, STAGE_COLOR, type Task, type Run, type Project, type Envelope, type Workflow, type WorkflowStage, type Delivery, type Agent } from '../api'
+import {
+  get,
+  post,
+  taskEventsUrl,
+  parseJson,
+  STATUS_LABEL,
+  STAGE_LABEL,
+  STAGE_COLOR,
+  type Task,
+  type Run,
+  type Project,
+  type Envelope,
+  type Workflow,
+  type WorkflowStage,
+  type Delivery,
+  type Agent,
+} from '../api'
 import type { WsCtx } from './WorkspaceLayout'
-import { EmptyState, PersonAvatar, StatusChip, Markdown, ToolRow, toolDetail, useToast, type ToolCallView } from '../ui'
+import {
+  EmptyState,
+  PersonAvatar,
+  StatusChip,
+  Markdown,
+  ToolRow,
+  toolDetail,
+  useToast,
+  type ToolCallView,
+} from '../ui'
 import WorkflowCanvas, { autoLayout, NODE_H_STATUS } from './WorkflowCanvas'
 import { alpha, useTheme } from '@mui/material/styles'
 
-const fmtEventTime = (s?: string) => s ? `${s.slice(5, 10)} ${s.slice(11, 19)}` : ''
+const fmtEventTime = (s?: string) => (s ? `${s.slice(5, 10)} ${s.slice(11, 19)}` : '')
 
 const fmtDuration = (from?: string, to?: string) => {
   if (!from || !to) return ''
@@ -47,11 +92,19 @@ const fmtDuration = (from?: string, to?: string) => {
   return `${Math.floor(min / 60)} 小时 ${min % 60} 分`
 }
 
-const fmtChars = (n: number) => n >= 10000 ? `${(n / 10000).toFixed(1)} 万字` : `${n} 字`
+const fmtChars = (n: number) => (n >= 10000 ? `${(n / 10000).toFixed(1)} 万字` : `${n} 字`)
 
-const deliveryStateLabel = (state?: string) => ({
-  merged: '已合并', open: '待合并', closed: '已关闭', local: '本地交付',
-} as Record<string, string>)[state || ''] || state || '未交付'
+const deliveryStateLabel = (state?: string) =>
+  (
+    ({
+      merged: '已合并',
+      open: '待合并',
+      closed: '已关闭',
+      local: '本地交付',
+    }) as Record<string, string>
+  )[state || ''] ||
+  state ||
+  '未交付'
 
 type ProcessItem =
   | { kind: 'message'; text: string; at: string }
@@ -60,7 +113,8 @@ type ProcessItem =
   | { kind: 'plan'; at: string; entries: any[] }
 
 type RunEntry = { type: 'run'; runId: string; start?: Envelope; items: ProcessItem[]; at: string }
-type TimelineEntry = { type: 'row'; kind: string; env?: Envelope; text?: string; at: string } | RunEntry
+type TimelineEntry =
+  { type: 'row'; kind: string; env?: Envelope; text?: string; at: string } | RunEntry
 type ExpandSignal = { open: boolean; n: number } | null
 
 export default function TaskPage() {
@@ -81,36 +135,117 @@ export default function TaskPage() {
   const bottomRef = useRef<HTMLDivElement>(null)
   const pageScrollRef = useRef<HTMLDivElement>(null)
   const allowAutoScroll = useRef(false)
+  const lastEventSeq = useRef(0)
+  const eventBuffer = useRef<Envelope[]>([])
+  const eventFlushTimer = useRef<number | null>(null)
+  const invalidateTimer = useRef<number | null>(null)
   const isAdmin = role === 'owner' || role === 'admin'
 
-  const { data, isError } = useQuery({ queryKey: ['task', taskId], queryFn: () => get<{ task: Task; runs: Run[]; project?: Project; workflow?: Workflow; deliveries?: Delivery[] }>(`/tasks/${taskId}`) })
+  const { data, isError } = useQuery({
+    queryKey: ['task', taskId],
+    queryFn: () =>
+      get<{
+        task: Task
+        runs: Run[]
+        project?: Project
+        workflow?: Workflow
+        deliveries?: Delivery[]
+      }>(`/tasks/${taskId}`),
+  })
   const task = data?.task
   const deliveries = data?.deliveries || []
-  const deliveriesMerged = deliveries.length > 0 && deliveries.every(d => d.prState === 'merged')
+  const deliveriesMerged = deliveries.length > 0 && deliveries.every((d) => d.prState === 'merged')
   const deliveryReady = task?.workflowId ? deliveriesMerged : task?.prState === 'merged'
-  const { data: projects = [] } = useQuery({ queryKey: ['projects', wsId], queryFn: () => get<Project[]>(`/workspaces/${wsId}/projects`) })
-  const { data: agents = [] } = useQuery({ queryKey: ['agents', wsId], queryFn: () => get<Agent[]>(`/workspaces/${wsId}/agents`) })
-  const { data: pr } = useQuery({ queryKey: ['pr', taskId], queryFn: () => get<any>(`/tasks/${taskId}/pull-request`), enabled: !!task && !task.workflowId })
+  const { data: projects = [] } = useQuery({
+    queryKey: ['projects', wsId],
+    queryFn: () => get<Project[]>(`/workspaces/${wsId}/projects`),
+  })
+  const { data: agents = [] } = useQuery({
+    queryKey: ['agents', wsId],
+    queryFn: () => get<Agent[]>(`/workspaces/${wsId}/agents`),
+  })
+  const { data: pr } = useQuery({
+    queryKey: ['pr', taskId],
+    queryFn: () => get<any>(`/tasks/${taskId}/pull-request`),
+    enabled: !!task && !task.workflowId,
+  })
 
   useEffect(() => {
     setEvents([])
+    lastEventSeq.current = 0
+    eventBuffer.current = []
     allowAutoScroll.current = false
-    const scrollTimer = window.setTimeout(() => { allowAutoScroll.current = true }, 1000)
+    const scrollTimer = window.setTimeout(() => {
+      allowAutoScroll.current = true
+    }, 1000)
+    const flushEvents = () => {
+      eventFlushTimer.current = null
+      const incoming = eventBuffer.current
+      eventBuffer.current = []
+      if (incoming.length === 0) return
+      setEvents((prev) => {
+        const next = prev.slice()
+        for (const env of incoming) {
+          const last = next[next.length - 1]
+          const payload = env.payload || {}
+          const lastPayload = last?.payload || {}
+          const streaming = env.kind === 'agent.message' || env.kind === 'agent.thought'
+          if (
+            last &&
+            streaming &&
+            last.kind === env.kind &&
+            last.runId === env.runId &&
+            typeof payload.text === 'string' &&
+            typeof lastPayload.text === 'string'
+          ) {
+            next[next.length - 1] = {
+              ...last,
+              seq: env.seq,
+              createdAt: env.createdAt,
+              payload: { ...lastPayload, text: lastPayload.text + payload.text },
+            }
+          } else {
+            next.push(env)
+          }
+        }
+        return next.length > 4000 ? next.slice(-4000) : next
+      })
+    }
     const es = new EventSource(taskEventsUrl(taskId, 0))
     es.onmessage = (ev) => {
       try {
         const env: Envelope = JSON.parse(ev.data)
-        setEvents(prev => prev.some(e => e.seq === env.seq) ? prev : [...prev, env])
-        if (String(env.kind).startsWith('task.') || env.kind.startsWith('pr.') || env.kind.startsWith('workflow.') || env.kind === 'comment.added') {
-          qc.invalidateQueries({ queryKey: ['task', taskId] })
-          qc.invalidateQueries({ queryKey: ['pr', taskId] })
-          qc.invalidateQueries({ queryKey: ['tasks'] })
+        if (env.seq <= lastEventSeq.current) return
+        lastEventSeq.current = env.seq
+        eventBuffer.current.push(env)
+        if (eventFlushTimer.current === null) {
+          eventFlushTimer.current = window.setTimeout(flushEvents, 50)
         }
-      } catch { /* ignore */ }
+        if (
+          String(env.kind).startsWith('task.') ||
+          env.kind.startsWith('pr.') ||
+          env.kind.startsWith('workflow.') ||
+          env.kind === 'comment.added'
+        ) {
+          if (invalidateTimer.current !== null) window.clearTimeout(invalidateTimer.current)
+          invalidateTimer.current = window.setTimeout(() => {
+            qc.invalidateQueries({ queryKey: ['task', taskId] })
+            qc.invalidateQueries({ queryKey: ['pr', taskId] })
+            qc.invalidateQueries({ queryKey: ['tasks'] })
+          }, 250)
+        }
+      } catch {
+        /* ignore */
+      }
     }
     return () => {
       es.close()
       window.clearTimeout(scrollTimer)
+      if (eventFlushTimer.current !== null) window.clearTimeout(eventFlushTimer.current)
+      if (invalidateTimer.current !== null) window.clearTimeout(invalidateTimer.current)
+      eventFlushTimer.current = null
+      invalidateTimer.current = null
+      eventBuffer.current = []
     }
   }, [taskId, qc])
 
@@ -122,7 +257,9 @@ export default function TaskPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
   }, [events.length])
 
-  useEffect(() => { if (pageScrollRef.current) pageScrollRef.current.scrollTop = 0 }, [tab, taskId])
+  useEffect(() => {
+    if (pageScrollRef.current) pageScrollRef.current.scrollTop = 0
+  }, [tab, taskId])
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ['task', taskId] })
@@ -131,26 +268,44 @@ export default function TaskPage() {
   }
   const action = async (fn: () => Promise<any>, okMsg?: string) => {
     setBusy(true)
-    try { await fn(); refresh(); if (okMsg) toast(okMsg, 'success') }
-    catch (e: any) { toast(e.message, 'error') } finally { setBusy(false) }
+    try {
+      await fn()
+      refresh()
+      if (okMsg) toast(okMsg, 'success')
+    } catch (e: any) {
+      toast(e.message, 'error')
+    } finally {
+      setBusy(false)
+    }
   }
   const sendComment = async () => {
     if (!comment.trim() || busy) return
     setBusy(true)
-    try { await post(`/tasks/${taskId}/comments`, { text: comment.trim() }); setComment('') }
-    catch (e: any) { toast(e.message, 'error') } finally { setBusy(false) }
+    try {
+      await post(`/tasks/${taskId}/comments`, { text: comment.trim() })
+      setComment('')
+    } catch (e: any) {
+      toast(e.message, 'error')
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const commentHint = task ? ({
-    in_progress: '评论将注入当前运行会话，引导智能体工作',
-    done: '评论将触发返工：任务回到待办并被重新认领',
-    blocked: '评论视为对阻塞问题的解答，将自动解除阻塞',
-    review: '评论作为评审意见；驳回请使用「驳回」按钮',
-  } as Record<string, string>)[task.status] || '评论不会触发执行' : ''
+  const commentHint = task
+    ? (
+        {
+          in_progress: '评论将注入当前运行会话，引导智能体工作',
+          done: '评论将触发返工：任务回到待办并被重新认领',
+          blocked: '评论视为对阻塞问题的解答，将自动解除阻塞',
+          review: '评论作为评审意见；驳回请使用「驳回」按钮',
+        } as Record<string, string>
+      )[task.status] || '评论不会触发执行'
+    : ''
 
   const toolStatus = useMemo(() => {
     const m = new Map<string, string>()
-    for (const e of events) if (e.kind === 'tool.result') m.set(e.payload?.toolCallId, e.payload?.status || 'completed')
+    for (const e of events)
+      if (e.kind === 'tool.result') m.set(e.payload?.toolCallId, e.payload?.status || 'completed')
     return m
   }, [events])
 
@@ -160,7 +315,11 @@ export default function TaskPage() {
     const runs = new Map<string, RunEntry>()
     const ensureRun = (runId: string, at: string) => {
       let r = runs.get(runId)
-      if (!r) { r = { type: 'run', runId, items: [], at }; runs.set(runId, r); out.push(r) }
+      if (!r) {
+        r = { type: 'run', runId, items: [], at }
+        runs.set(runId, r)
+        out.push(r)
+      }
       return r
     }
     for (const env of events) {
@@ -171,29 +330,56 @@ export default function TaskPage() {
           const text = typeof p.text === 'string' ? p.text : ''
           if (!text) break
           const kind = env.kind === 'agent.message' ? 'message' : 'thought'
-          if (!env.runId) { out.push({ type: 'row', kind: env.kind, text, at: env.createdAt }); break }
+          if (!env.runId) {
+            out.push({ type: 'row', kind: env.kind, text, at: env.createdAt })
+            break
+          }
           const run = ensureRun(env.runId, env.createdAt)
           const last = run.items[run.items.length - 1]
           // 流式分片直接拼接，不插换行，否则会把单词/中文词组从中间拆开
-          if (last && (last.kind === 'message' || last.kind === 'thought') && last.kind === kind) last.text += text
+          if (last && (last.kind === 'message' || last.kind === 'thought') && last.kind === kind)
+            last.text += text
           else run.items.push({ kind, text, at: env.createdAt })
           break
         }
         case 'tool.call': {
-          if (!env.runId) { out.push({ type: 'row', kind: env.kind, env, at: env.createdAt }); break }
+          if (!env.runId) {
+            out.push({ type: 'row', kind: env.kind, env, at: env.createdAt })
+            break
+          }
           const run = ensureRun(env.runId, env.createdAt)
           const id = typeof p.toolCallId === 'string' ? p.toolCallId : `seq-${env.seq}`
-          const title = [p.title, p.name, p.kind].find(v => typeof v === 'string' && v) || '工具'
-          run.items.push({ kind: 'tool', at: env.createdAt, tool: { id, title, kind: p.kind, status: toolStatus.get(id) || p.status || 'pending', detail: toolDetail(p.rawInput) } })
+          const title = [p.title, p.name, p.kind].find((v) => typeof v === 'string' && v) || '工具'
+          run.items.push({
+            kind: 'tool',
+            at: env.createdAt,
+            tool: {
+              id,
+              title,
+              kind: p.kind,
+              status: toolStatus.get(id) || p.status || 'pending',
+              detail: toolDetail(p.rawInput),
+            },
+          })
           break
         }
         case 'plan.updated': {
-          if (!env.runId) { out.push({ type: 'row', kind: env.kind, env, at: env.createdAt }); break }
-          ensureRun(env.runId, env.createdAt).items.push({ kind: 'plan', at: env.createdAt, entries: Array.isArray(p.entries) ? p.entries : [] })
+          if (!env.runId) {
+            out.push({ type: 'row', kind: env.kind, env, at: env.createdAt })
+            break
+          }
+          ensureRun(env.runId, env.createdAt).items.push({
+            kind: 'plan',
+            at: env.createdAt,
+            entries: Array.isArray(p.entries) ? p.entries : [],
+          })
           break
         }
         case 'run.started': {
-          if (!env.runId) { out.push({ type: 'row', kind: env.kind, env, at: env.createdAt }); break }
+          if (!env.runId) {
+            out.push({ type: 'row', kind: env.kind, env, at: env.createdAt })
+            break
+          }
           ensureRun(env.runId, env.createdAt).start = env
           break
         }
@@ -214,397 +400,1192 @@ export default function TaskPage() {
     return s
   }, [events])
 
-  if (!task) return (
-    <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', p: 3 }}>
-      {isError
-        ? <EmptyState title="无法打开任务" desc="任务可能已被删除，或你暂时没有访问权限。" action={<Button startIcon={<ArrowBackIcon />} onClick={() => nav(`/ws/${wsId}`)}>返回看板</Button>} />
-        : <CircularProgress />}
-    </Box>
-  )
+  if (!task)
+    return (
+      <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', p: 3 }}>
+        {isError ? (
+          <EmptyState
+            title="无法打开任务"
+            desc="任务可能已被删除，或你暂时没有访问权限。"
+            action={
+              <Button startIcon={<ArrowBackIcon />} onClick={() => nav(`/ws/${wsId}`)}>
+                返回看板
+              </Button>
+            }
+          />
+        ) : (
+          <CircularProgress />
+        )}
+      </Box>
+    )
 
   return (
-    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', bgcolor: 'background.default' }}>
-      <Box component="header" sx={{
-        px: { xs: 2, md: 3 }, py: 2, flexShrink: 0, bgcolor: 'background.paper',
-        borderBottom: '1px solid', borderColor: 'divider',
-      }}>
+    <Box
+      sx={{
+        height: '100%',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
+        bgcolor: 'background.default',
+      }}
+    >
+      <Box
+        component="header"
+        sx={{
+          px: { xs: 2, md: 3 },
+          py: 2,
+          flexShrink: 0,
+          bgcolor: 'background.paper',
+          borderBottom: '1px solid',
+          borderColor: 'divider',
+        }}
+      >
         <Box sx={{ maxWidth: 1500, mx: 'auto' }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.5 }}>
             <Tooltip title="返回上一页">
-              <IconButton size="small" onClick={() => nav(-1)} sx={{ ml: -0.5, border: '1px solid', borderColor: 'divider' }}>
+              <IconButton
+                size="small"
+                onClick={() => nav(-1)}
+                sx={{ ml: -0.5, border: '1px solid', borderColor: 'divider' }}
+              >
                 <ArrowBackIcon fontSize="small" />
               </IconButton>
             </Tooltip>
-            <Typography variant="body2" color="text.secondary">任务详情</Typography>
-            <Typography variant="body2" color="text.disabled">/</Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ fontFamily: 'monospace', fontSize: 12 }}>#{task.id.slice(0, 8)}</Typography>
+            <Typography variant="body2" color="text.secondary">
+              任务详情
+            </Typography>
+            <Typography variant="body2" color="text.disabled">
+              /
+            </Typography>
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ fontFamily: 'monospace', fontSize: 12 }}
+            >
+              #{task.id.slice(0, 8)}
+            </Typography>
             <Box sx={{ flexGrow: 1 }} />
             <Tooltip title="刷新任务">
-              <IconButton size="small" onClick={refresh} disabled={busy}><RefreshIcon fontSize="small" /></IconButton>
+              <IconButton size="small" onClick={refresh} disabled={busy}>
+                <RefreshIcon fontSize="small" />
+              </IconButton>
             </Tooltip>
           </Box>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'flex-start', flexWrap: 'wrap' }}>
             <Box sx={{ flexGrow: 1, minWidth: { xs: '100%', md: 300 } }}>
               <Box sx={{ display: 'flex', gap: 1.25, flexWrap: 'wrap', alignItems: 'center' }}>
-                <Typography variant="h5" sx={{ wordBreak: 'break-word', fontSize: { xs: 22, md: 26 }, letterSpacing: '-0.025em' }}>{task.title}</Typography>
+                <Typography
+                  variant="h5"
+                  sx={{
+                    wordBreak: 'break-word',
+                    fontSize: { xs: 22, md: 26 },
+                    letterSpacing: '-0.025em',
+                  }}
+                >
+                  {task.title}
+                </Typography>
                 <StatusChip status={task.status} />
               </Box>
-              <Box sx={{ display: 'flex', gap: 1.25, mt: 1, flexWrap: 'wrap', alignItems: 'center' }}>
-                <Typography variant="caption" color="text.secondary">{data?.project?.name || '未关联项目'}</Typography>
+              <Box
+                sx={{ display: 'flex', gap: 1.25, mt: 1, flexWrap: 'wrap', alignItems: 'center' }}
+              >
+                <Typography variant="caption" color="text.secondary">
+                  {data?.project?.name || '未关联项目'}
+                </Typography>
                 <Box sx={{ width: 3, height: 3, borderRadius: '50%', bgcolor: 'text.disabled' }} />
-                <Typography variant="caption" color="text.secondary">创建于 {task.createdAt?.replace('T', ' ').slice(0, 16)}</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  创建于 {task.createdAt?.replace('T', ' ').slice(0, 16)}
+                </Typography>
                 {task.workflowName || data?.workflow?.name ? (
-                  <Chip size="small" variant="outlined" icon={<AccountTreeIcon sx={{ fontSize: 13 }} />} label={task.workflowName || data?.workflow?.name} />
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    icon={<AccountTreeIcon sx={{ fontSize: 13 }} />}
+                    label={task.workflowName || data?.workflow?.name}
+                  />
                 ) : null}
-                {task.prState && <Chip size="small" variant="outlined" color={task.prState === 'merged' ? 'success' : 'default'} label={deliveryStateLabel(task.prState)} />}
-                {task.branch && <Chip size="small" variant="outlined" label={task.branch} sx={{ fontFamily: 'monospace', fontSize: 11 }} />}
-                {task.retryCount > 0 && <Chip size="small" variant="outlined" color="warning" label={`已重试 ${task.retryCount} 次`} />}
+                {task.prState && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={task.prState === 'merged' ? 'success' : 'default'}
+                    label={deliveryStateLabel(task.prState)}
+                  />
+                )}
+                {task.branch && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={task.branch}
+                    sx={{ fontFamily: 'monospace', fontSize: 11 }}
+                  />
+                )}
+                {task.retryCount > 0 && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color="warning"
+                    label={`已重试 ${task.retryCount} 次`}
+                  />
+                )}
               </Box>
             </Box>
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', pt: 0.25 }}>
-              {task.status === 'planning' && <Button variant="contained" startIcon={<PlayArrowIcon />} disabled={busy}
-                onClick={() => action(() => post(`/tasks/${taskId}/transition`, { to: 'ready', expectedVersion: task.version }), '已移入待办，等待智能体认领')}>规划完成</Button>}
-              {task.status === 'blocked' && <Button variant="contained" color="warning" disabled={busy}
-                onClick={() => action(() => post(`/tasks/${taskId}/unblock`), '已解除阻塞')}>解除阻塞</Button>}
-              {task.status === 'in_progress' && <Button variant="outlined" color="warning" disabled={busy}
-                onClick={() => action(() => post(`/tasks/${taskId}/cancel-run`), '已发送取消信号')}>取消运行</Button>}
-              {task.status === 'review' && <Button variant="contained" color="success" startIcon={<CheckCircleIcon />}
-                disabled={busy || ((task.workflowId ? !deliveriesMerged : task.prState !== 'merged') && !manualConfirm)}
-                onClick={() => action(() => post(`/tasks/${taskId}/transition`, { to: 'done', manualConfirm, expectedVersion: task.version }), '已批准，任务完成')}>批准交付</Button>}
-              {task.status === 'review' && <Button variant="outlined" color="error" startIcon={<CancelIcon />} disabled={busy} onClick={() => setRejectOpen(true)}>驳回返工</Button>}
-              {task.status === 'done' && <Button variant="outlined" disabled={busy}
-                onClick={() => action(() => post(`/tasks/${taskId}/archive`), '已归档')}>归档任务</Button>}
+              {task.status === 'planning' && (
+                <Button
+                  variant="contained"
+                  startIcon={<PlayArrowIcon />}
+                  disabled={busy}
+                  onClick={() =>
+                    action(
+                      () =>
+                        post(`/tasks/${taskId}/transition`, {
+                          to: 'ready',
+                          expectedVersion: task.version,
+                        }),
+                      '已移入待办，等待智能体认领',
+                    )
+                  }
+                >
+                  规划完成
+                </Button>
+              )}
+              {task.status === 'blocked' && (
+                <Button
+                  variant="contained"
+                  color="warning"
+                  disabled={busy}
+                  onClick={() => action(() => post(`/tasks/${taskId}/unblock`), '已解除阻塞')}
+                >
+                  解除阻塞
+                </Button>
+              )}
+              {task.status === 'in_progress' && (
+                <Button
+                  variant="outlined"
+                  color="warning"
+                  disabled={busy}
+                  onClick={() =>
+                    action(() => post(`/tasks/${taskId}/cancel-run`), '已发送取消信号')
+                  }
+                >
+                  取消运行
+                </Button>
+              )}
+              {task.status === 'review' && (
+                <Button
+                  variant="contained"
+                  color="success"
+                  startIcon={<CheckCircleIcon />}
+                  disabled={
+                    busy ||
+                    ((task.workflowId ? !deliveriesMerged : task.prState !== 'merged') &&
+                      !manualConfirm)
+                  }
+                  onClick={() =>
+                    action(
+                      () =>
+                        post(`/tasks/${taskId}/transition`, {
+                          to: 'done',
+                          manualConfirm,
+                          expectedVersion: task.version,
+                        }),
+                      '已批准，任务完成',
+                    )
+                  }
+                >
+                  批准交付
+                </Button>
+              )}
+              {task.status === 'review' && (
+                <Button
+                  variant="outlined"
+                  color="error"
+                  startIcon={<CancelIcon />}
+                  disabled={busy}
+                  onClick={() => setRejectOpen(true)}
+                >
+                  驳回返工
+                </Button>
+              )}
+              {task.status === 'done' && (
+                <Button
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => action(() => post(`/tasks/${taskId}/archive`), '已归档')}
+                >
+                  归档任务
+                </Button>
+              )}
             </Box>
           </Box>
-          {task.status === 'blocked' && task.blockReason && <Alert severity="error" sx={{ mt: 2 }}>{task.blockReason}</Alert>}
+          {task.status === 'blocked' && task.blockReason && (
+            <Alert severity="error" sx={{ mt: 2 }}>
+              {task.blockReason}
+            </Alert>
+          )}
         </Box>
       </Box>
 
-      <Box ref={pageScrollRef} sx={{ flexGrow: 1, minHeight: 0, overflowY: 'auto', px: { xs: 2, md: 3 }, pb: 3 }}>
-        <Box sx={{
-          maxWidth: 1500, mx: 'auto', mt: 3, display: 'grid', gap: 3,
-          gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: 'minmax(0,1fr) 340px' }, alignItems: 'start',
-        }}>
-          <Paper sx={{
-            minHeight: 600, display: 'flex', flexDirection: 'column', bgcolor: 'background.paper',
-            border: '1px solid', borderColor: 'divider', borderRadius: 2, overflow: 'hidden',
-            boxShadow: theme => `0 8px 30px ${alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.035)}`,
-          }}>
-            <Box sx={{
-              position: 'sticky', top: 0, zIndex: 3, px: { xs: 1, md: 2 }, borderBottom: '1px solid', borderColor: 'divider',
-              bgcolor: 'background.paper', flexShrink: 0, display: 'flex', alignItems: 'center', gap: 2,
-            }}>
-              <Tabs value={tab} onChange={(_, v) => setTab(v)} variant="scrollable" allowScrollButtonsMobile sx={{ flexGrow: 1, minWidth: 0 }}>
+      <Box
+        ref={pageScrollRef}
+        sx={{ flexGrow: 1, minHeight: 0, overflowY: 'auto', px: { xs: 2, md: 3 }, pb: 3 }}
+      >
+        <Box
+          sx={{
+            maxWidth: 1500,
+            mx: 'auto',
+            mt: 3,
+            display: 'grid',
+            gap: 3,
+            gridTemplateColumns: { xs: 'minmax(0,1fr)', lg: 'minmax(0,1fr) 340px' },
+            alignItems: 'start',
+          }}
+        >
+          <Paper
+            sx={{
+              minHeight: 600,
+              display: 'flex',
+              flexDirection: 'column',
+              bgcolor: 'background.paper',
+              border: '1px solid',
+              borderColor: 'divider',
+              borderRadius: 2,
+              overflow: 'hidden',
+              boxShadow: (theme) =>
+                `0 8px 30px ${alpha(theme.palette.text.primary, theme.palette.mode === 'dark' ? 0.08 : 0.035)}`,
+            }}
+          >
+            <Box
+              sx={{
+                position: 'sticky',
+                top: 0,
+                zIndex: 3,
+                px: { xs: 1, md: 2 },
+                borderBottom: '1px solid',
+                borderColor: 'divider',
+                bgcolor: 'background.paper',
+                flexShrink: 0,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 2,
+              }}
+            >
+              <Tabs
+                value={tab}
+                onChange={(_, v) => setTab(v)}
+                variant="scrollable"
+                allowScrollButtonsMobile
+                sx={{ flexGrow: 1, minWidth: 0 }}
+              >
                 <Tab label={`实时动态  ${timeline.length}`} />
                 <Tab label="任务说明" />
                 {task.workflowId && <Tab label="执行流程" />}
               </Tabs>
-              <Box sx={{ display: { xs: 'none', md: 'flex' }, alignItems: 'center', gap: 0.75, pr: 1, flexShrink: 0 }}>
-                <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: 'success.main', boxShadow: theme => `0 0 0 3px ${alpha(theme.palette.success.main, 0.12)}` }} />
-                <Typography variant="caption" color="text.secondary">实时更新</Typography>
+              <Box
+                sx={{
+                  display: { xs: 'none', md: 'flex' },
+                  alignItems: 'center',
+                  gap: 0.75,
+                  pr: 1,
+                  flexShrink: 0,
+                }}
+              >
+                <Box
+                  sx={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    bgcolor: 'success.main',
+                    boxShadow: (theme) => `0 0 0 3px ${alpha(theme.palette.success.main, 0.12)}`,
+                  }}
+                />
+                <Typography variant="caption" color="text.secondary">
+                  实时更新
+                </Typography>
               </Box>
             </Box>
 
-      {tab === 0 && (
-        <>
-          <Box sx={{ p: { xs: 2, md: 3 }, flexGrow: 1 }}>
-            {data?.workflow && (
-              <WorkflowStatusPanel workflow={data.workflow} runs={data.runs || []} projects={projects} agents={agents}
-                taskStatus={task.status} onDetail={() => setTab(2)} />
-            )}
-            <Box sx={{ mb: 2.5, mt: data?.workflow ? 0 : 0.5 }}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Typography variant="subtitle1" sx={{ fontSize: 15, flexGrow: 1 }}>任务动态</Typography>
-                <Chip size="small" variant="outlined" label={`${events.length} 条动态`} />
-                <Chip size="small" variant="outlined" label={`${timeline.filter(e => e.type === 'run').length} 次运行`} sx={{ display: { xs: 'none', sm: 'inline-flex' } }} />
-                <Divider orientation="vertical" flexItem sx={{ mx: 0.25, display: { xs: 'none', sm: 'block' } }} />
-                <Tooltip title="展开全部过程"><IconButton size="small" onClick={() => setExpandSignal(s => ({ open: true, n: (s?.n || 0) + 1 }))}><UnfoldMoreIcon fontSize="small" /></IconButton></Tooltip>
-                <Tooltip title="折叠全部过程"><IconButton size="small" onClick={() => setExpandSignal(s => ({ open: false, n: (s?.n || 0) + 1 }))}><UnfoldLessIcon fontSize="small" /></IconButton></Tooltip>
-              </Box>
-              <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>执行输出、工具调用与状态变化按时间聚合</Typography>
-            </Box>
-            {timeline.length === 0 && <EmptyState title="还没有任务动态" desc="智能体输出、工具调用、评论和状态变化会实时出现在这里。" />}
-            {timeline.length > 0 && (
-              <Box sx={{ position: 'relative', '&::before': { content: '""', position: 'absolute', left: 13, top: 12, bottom: 24, width: 2, borderRadius: 1, bgcolor: 'divider' } }}>
-                {timeline.map((entry, i) => {
-                  if (entry.type === 'run') {
-                    return <RunTimelineGroup key={entry.runId} entry={entry} run={(data?.runs || []).find(r => r.id === entry.runId)} signal={expandSignal} />
-                  }
-                  const it = entry
-                  const env = it.env
-                  const time = fmtEventTime(it.at)
-                  switch (it.kind) {
-                case 'agent.message':
-                  return (
-                    <TimelineRow key={i} icon={<SmartToyIcon sx={{ fontSize: 15 }} />} tone="primary" title="智能体输出" time={time}>
-                      <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                        <Typography variant="body2" sx={{ lineHeight: 1.75 }}>{it.text}</Typography>
-                      </Paper>
-                    </TimelineRow>
-                  )
-                case 'agent.thought':
-                  return (
-                    <TimelineRow key={i} icon={<LightbulbOutlinedIcon sx={{ fontSize: 14 }} />} tone="muted" title="思考" time={time}>
-                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', fontStyle: 'italic', whiteSpace: 'pre-wrap', lineHeight: 1.7 }}>{it.text}</Typography>
-                    </TimelineRow>
-                  )
-                case 'comment.added':
-                  return (
-                    <TimelineRow key={i} node={<PersonAvatar name={env?.payload?.username || 'U'} size={26} />}
-                      title={`${env?.payload?.username || env?.actor || '成员'} 的评论`} time={time}>
-                      <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'action.selected', borderRadius: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                        <Typography variant="body2">{env?.payload?.text}</Typography>
-                      </Paper>
-                    </TimelineRow>
-                  )
-                case 'task.moved':
-                  return (
-                    <TimelineRow key={i} icon={<SwapHorizIcon sx={{ fontSize: 15 }} />} title="状态变更" time={time}>
-                      <Typography variant="body2" color="text.secondary">
-                        {STATUS_LABEL[env?.payload?.from as keyof typeof STATUS_LABEL] || env?.payload?.from} → {STATUS_LABEL[env?.payload?.to as keyof typeof STATUS_LABEL] || env?.payload?.to}
-                        {env?.payload?.reason ? ` · ${env.payload.reason}` : ''}
+            {tab === 0 && (
+              <>
+                <Box sx={{ p: { xs: 2, md: 3 }, flexGrow: 1 }}>
+                  {data?.workflow && (
+                    <WorkflowStatusPanel
+                      workflow={data.workflow}
+                      runs={data.runs || []}
+                      projects={projects}
+                      agents={agents}
+                      taskStatus={task.status}
+                      onDetail={() => setTab(2)}
+                    />
+                  )}
+                  <Box sx={{ mb: 2.5, mt: data?.workflow ? 0 : 0.5 }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                      <Typography variant="subtitle1" sx={{ fontSize: 15, flexGrow: 1 }}>
+                        任务动态
                       </Typography>
-                    </TimelineRow>
-                  )
-                case 'task.created':
-                  return <TimelineRow key={i} icon={<PlayArrowIcon sx={{ fontSize: 14 }} />} tone="muted" title="任务创建" time={time} />
-                case 'run.started':
-                  return (
-                    <TimelineRow key={i} icon={<PlayArrowIcon sx={{ fontSize: 15 }} />} tone="primary"
-                      title={`Run 开始 · ${env?.payload?.agentName || ''}${env?.payload?.stageName ? ` · ${env.payload.stageName}` : ''}`} time={time}>
-                      <Typography variant="caption" color="text.secondary">
-                        {env?.payload?.nodeId === 'local' ? '本地节点' : '远程节点'}{env?.payload?.branch ? ` · ${env.payload.branch}` : ''}
-                      </Typography>
-                    </TimelineRow>
-                  )
-                case 'tool.call': {
-                  const st = toolStatus.get(env?.payload?.toolCallId)
-                  return (
-                    <TimelineRow key={i} icon={<BuildIcon sx={{ fontSize: 14 }} />} tone="muted" title={env?.payload?.title || env?.payload?.kind || '工具调用'} time={time}>
-                      <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
-                        <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1, fontFamily: 'monospace' }}>{env?.payload?.kind || 'tool'}</Typography>
-                        <Chip size="small" label={st === 'completed' ? '完成' : st === 'failed' ? '失败' : st || '进行中'}
-                          color={st === 'completed' ? 'success' : st === 'failed' ? 'error' : 'default'} variant="outlined" sx={{ height: 18, fontSize: 10 }} />
-                      </Box>
-                    </TimelineRow>
-                  )
-                }
-                case 'tool.result': return null
-                case 'plan.updated':
-                  return (
-                    <TimelineRow key={i} icon={<ListAltOutlinedIcon sx={{ fontSize: 15 }} />} title="执行计划" time={time}>
-                      <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 1.25 }}>
-                        {(env?.payload?.entries || []).map((e: any, j: number) => (
-                          <Box key={j} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, py: 0.25 }}>
-                            {e.status === 'completed' ? <CheckCircleIcon sx={{ fontSize: 16, color: 'success.main' }} /> : e.status === 'in_progress' ? <AutorenewIcon sx={{ fontSize: 16, color: 'primary.main' }} /> : <RadioButtonUncheckedIcon sx={{ fontSize: 16, color: 'text.disabled' }} />}
-                            <Typography variant="body2">{e.content}</Typography>
-                          </Box>
-                        ))}
-                      </Paper>
-                    </TimelineRow>
-                  )
-                case 'permission.requested': {
-                  const aid = env?.payload?.approvalId
-                  const resolved = resolvedApprovals.has(aid)
-                  return (
-                    <TimelineRow key={i} icon={<RateReviewIcon sx={{ fontSize: 15 }} />} tone="warning" title="工具授权请求" time={time}>
-                      <Alert severity="warning" action={
-                        !resolved && (
-                          <Box sx={{ display: 'flex', gap: 0.5 }}>
-                            <Button size="small" color="success" variant="contained" onClick={() => action(() => post(`/approvals/${aid}/decide`, { decision: 'approve' }), '已批准')}>批准</Button>
-                            <Button size="small" color="error" variant="outlined" onClick={() => action(() => post(`/approvals/${aid}/decide`, { decision: 'reject' }), '已拒绝')}>拒绝</Button>
-                          </Box>
-                        )
-                      }>
-                        {env?.payload?.request?.toolCall?.title || '未知操作'}{resolved ? '（已处理）' : ''}
-                      </Alert>
-                    </TimelineRow>
-                  )
-                }
-                case 'permission.resolved':
-                  return (
-                    <TimelineRow key={i} icon={env?.payload?.decision === 'approve' ? <CheckCircleIcon sx={{ fontSize: 15 }} /> : <CancelIcon sx={{ fontSize: 15 }} />}
-                      tone={env?.payload?.decision === 'approve' ? 'success' : 'error'}
-                      title={`授权已${env?.payload?.decision === 'approve' ? '批准' : '拒绝'}`} time={time} />
-                  )
-                case 'watchdog.loop': case 'watchdog.stalled': case 'watchdog.hard_limit': case 'watchdog.no_progress': case 'watchdog.interrupted':
-                  return (
-                    <TimelineRow key={i} icon={<CancelIcon sx={{ fontSize: 15 }} />} tone="error" title={`质量阀触发 · ${it.kind.split('.')[1]}`} time={time}>
-                      <Alert severity="error">{env?.payload?.diagnostics || env?.payload?.error || '触发熔断'}</Alert>
-                    </TimelineRow>
-                  )
-                case 'pr.linked':
-                  return (
-                    <TimelineRow key={i} icon={<LinkOutlinedIcon sx={{ fontSize: 15 }} />} tone="primary" title="PR/MR 已就绪" time={time}>
-                      <Paper elevation={0} sx={{ p: 1.25, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 1.25 }}>
-                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, mb: env?.payload?.prUrl ? 0.75 : 0 }}>
-                          <Chip size="small" label={env?.payload?.prState || 'open'} variant="outlined" sx={{ height: 20, fontSize: 10 }} />
-                          <Typography variant="caption" color="text.secondary">等待合并</Typography>
-                        </Box>
-                        {env?.payload?.prUrl && <Link href={env.payload.prUrl} target="_blank" rel="noreferrer" variant="body2" sx={{ wordBreak: 'break-all' }}>{env.payload.prUrl} <OpenInNewIcon sx={{ fontSize: 12 }} /></Link>}
-                      </Paper>
-                    </TimelineRow>
-                  )
-                case 'pr.merged_detected':
-                  return <TimelineRow key={i} icon={<CheckCircleIcon sx={{ fontSize: 15 }} />} tone="success" title="检测到 PR/MR 已合并" time={time} />
-                case 'comment.injected':
-                  return <TimelineRow key={i} icon={<SendIcon sx={{ fontSize: 14 }} />} tone="success" title="引导评论已送达智能体" time={time} />
-                case 'workflow.started':
-                  return (
-                    <TimelineRow key={i} icon={<AccountTreeIcon sx={{ fontSize: 15 }} />} tone="primary" title={`工作流开始 · ${env?.payload?.workflowName || ''}`} time={time}>
-                      <Typography variant="caption" color="text.secondary">节点依赖满足后自动执行，可在上方查看实时状态。</Typography>
-                    </TimelineRow>
-                  )
-                case 'workflow.stage_completed': {
-                  const files: string[] = Array.isArray(env?.payload?.files) ? env.payload.files : []
-                  return (
-                    <TimelineRow key={i} icon={<CheckCircleIcon sx={{ fontSize: 15 }} />} tone="success"
-                      title={`节点完成 · ${env?.payload?.stageName || env?.payload?.stageKey || ''}`} time={time}>
-                      <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
-                        {env?.payload?.branch && <Chip size="small" variant="outlined" label={env.payload.branch} sx={{ height: 20, fontSize: 10 }} />}
-                        {env?.payload?.headSha && <Chip size="small" variant="outlined" label={env.payload.headSha.slice(0, 8)} sx={{ height: 20, fontSize: 10 }} />}
-                        {files.length > 0 && (
-                          <Tooltip title={files.join('\n')}>
-                            <Chip size="small" variant="outlined" label={`${files.length} 个文件`} sx={{ height: 20, fontSize: 10 }} />
-                          </Tooltip>
-                        )}
-                      </Box>
-                    </TimelineRow>
-                  )
-                }
-                case 'workflow.stage_skipped':
-                  return (
-                    <TimelineRow key={i} icon={<RadioButtonUncheckedIcon sx={{ fontSize: 15 }} />} tone="muted"
-                      title={`节点跳过 · ${env?.payload?.stageName || env?.payload?.stageKey || ''}`} time={time}>
-                      {env?.payload?.reason && <Typography variant="caption" color="text.secondary">条件：{env.payload.reason}</Typography>}
-                    </TimelineRow>
-                  )
-                case 'workflow.stage_failed':
-                  return (
-                    <TimelineRow key={i} icon={<CancelIcon sx={{ fontSize: 15 }} />} tone="error"
-                      title={`节点失败 · ${env?.payload?.stageName || env?.payload?.stageKey || ''}`} time={time}>
-                      <Alert severity="error">{env?.payload?.error || env?.payload?.reason || '节点执行失败'}</Alert>
-                    </TimelineRow>
-                  )
-                case 'workflow.completed':
-                  return (
-                    <TimelineRow key={i} icon={<CheckCircleIcon sx={{ fontSize: 15 }} />} tone="success" title="工作流全部完成" time={time}>
-                      <Typography variant="caption" color="text.secondary">所有节点已完成，任务进入审核。</Typography>
-                    </TimelineRow>
-                  )
-                case 'workflow.rewound':
-                  return (
-                    <TimelineRow key={i} icon={<AutorenewIcon sx={{ fontSize: 15 }} />} tone="warning" title={`返工 · 从「${env?.payload?.fromStage || ''}」开始`} time={time}>
-                      <Typography variant="caption" color="text.secondary">该节点及其下游已重置，等待重新执行。</Typography>
-                    </TimelineRow>
-                  )
-                case 'workflow.rework_reset':
-                  return <TimelineRow key={i} icon={<AutorenewIcon sx={{ fontSize: 15 }} />} tone="warning" title="返工重置" time={time}>
-                    <Typography variant="caption" color="text.secondary">已重置汇点节点，等待重跑。</Typography>
-                  </TimelineRow>
-                case 'workflow.retry_reset':
-                  return <TimelineRow key={i} icon={<AutorenewIcon sx={{ fontSize: 15 }} />} tone="warning" title="失败节点已重置" time={time}>
-                    <Typography variant="caption" color="text.secondary">解除阻塞后失败节点将重新执行。</Typography>
-                  </TimelineRow>
-                default:
-                  return <TimelineRow key={i} icon={<RadioButtonUncheckedIcon sx={{ fontSize: 14 }} />} tone="muted" title={it.kind} time={time} />
-              }
-                })}
+                      <Chip size="small" variant="outlined" label={`${events.length} 条动态`} />
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={`${timeline.filter((e) => e.type === 'run').length} 次运行`}
+                        sx={{ display: { xs: 'none', sm: 'inline-flex' } }}
+                      />
+                      <Divider
+                        orientation="vertical"
+                        flexItem
+                        sx={{ mx: 0.25, display: { xs: 'none', sm: 'block' } }}
+                      />
+                      <Tooltip title="展开全部过程">
+                        <IconButton
+                          size="small"
+                          onClick={() =>
+                            setExpandSignal((s) => ({ open: true, n: (s?.n || 0) + 1 }))
+                          }
+                        >
+                          <UnfoldMoreIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                      <Tooltip title="折叠全部过程">
+                        <IconButton
+                          size="small"
+                          onClick={() =>
+                            setExpandSignal((s) => ({ open: false, n: (s?.n || 0) + 1 }))
+                          }
+                        >
+                          <UnfoldLessIcon fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </Box>
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      sx={{ display: 'block', mt: 0.5 }}
+                    >
+                      执行输出、工具调用与状态变化按时间聚合
+                    </Typography>
+                  </Box>
+                  {timeline.length === 0 && (
+                    <EmptyState
+                      title="还没有任务动态"
+                      desc="智能体输出、工具调用、评论和状态变化会实时出现在这里。"
+                    />
+                  )}
+                  {timeline.length > 0 && (
+                    <Box
+                      sx={{
+                        position: 'relative',
+                        '&::before': {
+                          content: '""',
+                          position: 'absolute',
+                          left: 13,
+                          top: 12,
+                          bottom: 24,
+                          width: 2,
+                          borderRadius: 1,
+                          bgcolor: 'divider',
+                        },
+                      }}
+                    >
+                      {timeline.map((entry, i) => {
+                        if (entry.type === 'run') {
+                          return (
+                            <RunTimelineGroup
+                              key={entry.runId}
+                              entry={entry}
+                              run={(data?.runs || []).find((r) => r.id === entry.runId)}
+                              signal={expandSignal}
+                            />
+                          )
+                        }
+                        const it = entry
+                        const env = it.env
+                        const time = fmtEventTime(it.at)
+                        switch (it.kind) {
+                          case 'agent.message':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<SmartToyIcon sx={{ fontSize: 15 }} />}
+                                tone="primary"
+                                title="智能体输出"
+                                time={time}
+                              >
+                                <Paper
+                                  elevation={0}
+                                  sx={{
+                                    p: 1.5,
+                                    bgcolor: 'action.hover',
+                                    borderRadius: 1.5,
+                                    whiteSpace: 'pre-wrap',
+                                    wordBreak: 'break-word',
+                                  }}
+                                >
+                                  <Typography variant="body2" sx={{ lineHeight: 1.75 }}>
+                                    {it.text}
+                                  </Typography>
+                                </Paper>
+                              </TimelineRow>
+                            )
+                          case 'agent.thought':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<LightbulbOutlinedIcon sx={{ fontSize: 14 }} />}
+                                tone="muted"
+                                title="思考"
+                                time={time}
+                              >
+                                <Typography
+                                  variant="caption"
+                                  color="text.secondary"
+                                  sx={{
+                                    display: 'block',
+                                    fontStyle: 'italic',
+                                    whiteSpace: 'pre-wrap',
+                                    lineHeight: 1.7,
+                                  }}
+                                >
+                                  {it.text}
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'comment.added':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                node={
+                                  <PersonAvatar name={env?.payload?.username || 'U'} size={26} />
+                                }
+                                title={`${env?.payload?.username || env?.actor || '成员'} 的评论`}
+                                time={time}
+                              >
+                                <Paper
+                                  elevation={0}
+                                  sx={{
+                                    p: 1.5,
+                                    bgcolor: 'action.selected',
+                                    borderRadius: 1.5,
+                                    whiteSpace: 'pre-wrap',
+                                    wordBreak: 'break-word',
+                                  }}
+                                >
+                                  <Typography variant="body2">{env?.payload?.text}</Typography>
+                                </Paper>
+                              </TimelineRow>
+                            )
+                          case 'task.moved':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<SwapHorizIcon sx={{ fontSize: 15 }} />}
+                                title="状态变更"
+                                time={time}
+                              >
+                                <Typography variant="body2" color="text.secondary">
+                                  {STATUS_LABEL[env?.payload?.from as keyof typeof STATUS_LABEL] ||
+                                    env?.payload?.from}{' '}
+                                  →{' '}
+                                  {STATUS_LABEL[env?.payload?.to as keyof typeof STATUS_LABEL] ||
+                                    env?.payload?.to}
+                                  {env?.payload?.reason ? ` · ${env.payload.reason}` : ''}
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'task.created':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<PlayArrowIcon sx={{ fontSize: 14 }} />}
+                                tone="muted"
+                                title="任务创建"
+                                time={time}
+                              />
+                            )
+                          case 'run.started':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<PlayArrowIcon sx={{ fontSize: 15 }} />}
+                                tone="primary"
+                                title={`Run 开始 · ${env?.payload?.agentName || ''}${env?.payload?.stageName ? ` · ${env.payload.stageName}` : ''}`}
+                                time={time}
+                              >
+                                <Typography variant="caption" color="text.secondary">
+                                  {env?.payload?.nodeId === 'local' ? '本地节点' : '远程节点'}
+                                  {env?.payload?.branch ? ` · ${env.payload.branch}` : ''}
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'tool.call': {
+                            const st = toolStatus.get(env?.payload?.toolCallId)
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<BuildIcon sx={{ fontSize: 14 }} />}
+                                tone="muted"
+                                title={env?.payload?.title || env?.payload?.kind || '工具调用'}
+                                time={time}
+                              >
+                                <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>
+                                  <Typography
+                                    variant="caption"
+                                    color="text.secondary"
+                                    sx={{ flexGrow: 1, fontFamily: 'monospace' }}
+                                  >
+                                    {env?.payload?.kind || 'tool'}
+                                  </Typography>
+                                  <Chip
+                                    size="small"
+                                    label={
+                                      st === 'completed'
+                                        ? '完成'
+                                        : st === 'failed'
+                                          ? '失败'
+                                          : st || '进行中'
+                                    }
+                                    color={
+                                      st === 'completed'
+                                        ? 'success'
+                                        : st === 'failed'
+                                          ? 'error'
+                                          : 'default'
+                                    }
+                                    variant="outlined"
+                                    sx={{ height: 18, fontSize: 10 }}
+                                  />
+                                </Box>
+                              </TimelineRow>
+                            )
+                          }
+                          case 'tool.result':
+                            return null
+                          case 'plan.updated':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<ListAltOutlinedIcon sx={{ fontSize: 15 }} />}
+                                title="执行计划"
+                                time={time}
+                              >
+                                <Paper
+                                  elevation={0}
+                                  sx={{
+                                    p: 1.5,
+                                    bgcolor: 'background.paper',
+                                    border: '1px solid',
+                                    borderColor: 'divider',
+                                    borderRadius: 1.25,
+                                  }}
+                                >
+                                  {(env?.payload?.entries || []).map((e: any, j: number) => (
+                                    <Box
+                                      key={j}
+                                      sx={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: 0.75,
+                                        py: 0.25,
+                                      }}
+                                    >
+                                      {e.status === 'completed' ? (
+                                        <CheckCircleIcon
+                                          sx={{ fontSize: 16, color: 'success.main' }}
+                                        />
+                                      ) : e.status === 'in_progress' ? (
+                                        <AutorenewIcon
+                                          sx={{ fontSize: 16, color: 'primary.main' }}
+                                        />
+                                      ) : (
+                                        <RadioButtonUncheckedIcon
+                                          sx={{ fontSize: 16, color: 'text.disabled' }}
+                                        />
+                                      )}
+                                      <Typography variant="body2">{e.content}</Typography>
+                                    </Box>
+                                  ))}
+                                </Paper>
+                              </TimelineRow>
+                            )
+                          case 'permission.requested': {
+                            const aid = env?.payload?.approvalId
+                            const resolved = resolvedApprovals.has(aid)
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<RateReviewIcon sx={{ fontSize: 15 }} />}
+                                tone="warning"
+                                title="工具授权请求"
+                                time={time}
+                              >
+                                <Alert
+                                  severity="warning"
+                                  action={
+                                    !resolved && (
+                                      <Box sx={{ display: 'flex', gap: 0.5 }}>
+                                        <Button
+                                          size="small"
+                                          color="success"
+                                          variant="contained"
+                                          onClick={() =>
+                                            action(
+                                              () =>
+                                                post(`/approvals/${aid}/decide`, {
+                                                  decision: 'approve',
+                                                }),
+                                              '已批准',
+                                            )
+                                          }
+                                        >
+                                          批准
+                                        </Button>
+                                        <Button
+                                          size="small"
+                                          color="error"
+                                          variant="outlined"
+                                          onClick={() =>
+                                            action(
+                                              () =>
+                                                post(`/approvals/${aid}/decide`, {
+                                                  decision: 'reject',
+                                                }),
+                                              '已拒绝',
+                                            )
+                                          }
+                                        >
+                                          拒绝
+                                        </Button>
+                                      </Box>
+                                    )
+                                  }
+                                >
+                                  {env?.payload?.request?.toolCall?.title || '未知操作'}
+                                  {resolved ? '（已处理）' : ''}
+                                </Alert>
+                              </TimelineRow>
+                            )
+                          }
+                          case 'permission.resolved':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={
+                                  env?.payload?.decision === 'approve' ? (
+                                    <CheckCircleIcon sx={{ fontSize: 15 }} />
+                                  ) : (
+                                    <CancelIcon sx={{ fontSize: 15 }} />
+                                  )
+                                }
+                                tone={env?.payload?.decision === 'approve' ? 'success' : 'error'}
+                                title={`授权已${env?.payload?.decision === 'approve' ? '批准' : '拒绝'}`}
+                                time={time}
+                              />
+                            )
+                          case 'watchdog.loop':
+                          case 'watchdog.stalled':
+                          case 'watchdog.hard_limit':
+                          case 'watchdog.no_progress':
+                          case 'watchdog.interrupted':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<CancelIcon sx={{ fontSize: 15 }} />}
+                                tone="error"
+                                title={`质量阀触发 · ${it.kind.split('.')[1]}`}
+                                time={time}
+                              >
+                                <Alert severity="error">
+                                  {env?.payload?.diagnostics || env?.payload?.error || '触发熔断'}
+                                </Alert>
+                              </TimelineRow>
+                            )
+                          case 'pr.linked':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<LinkOutlinedIcon sx={{ fontSize: 15 }} />}
+                                tone="primary"
+                                title="PR/MR 已就绪"
+                                time={time}
+                              >
+                                <Paper
+                                  elevation={0}
+                                  sx={{
+                                    p: 1.25,
+                                    bgcolor: 'background.paper',
+                                    border: '1px solid',
+                                    borderColor: 'divider',
+                                    borderRadius: 1.25,
+                                  }}
+                                >
+                                  <Box
+                                    sx={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 0.75,
+                                      mb: env?.payload?.prUrl ? 0.75 : 0,
+                                    }}
+                                  >
+                                    <Chip
+                                      size="small"
+                                      label={env?.payload?.prState || 'open'}
+                                      variant="outlined"
+                                      sx={{ height: 20, fontSize: 10 }}
+                                    />
+                                    <Typography variant="caption" color="text.secondary">
+                                      等待合并
+                                    </Typography>
+                                  </Box>
+                                  {env?.payload?.prUrl && (
+                                    <Link
+                                      href={env.payload.prUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      variant="body2"
+                                      sx={{ wordBreak: 'break-all' }}
+                                    >
+                                      {env.payload.prUrl} <OpenInNewIcon sx={{ fontSize: 12 }} />
+                                    </Link>
+                                  )}
+                                </Paper>
+                              </TimelineRow>
+                            )
+                          case 'pr.merged_detected':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<CheckCircleIcon sx={{ fontSize: 15 }} />}
+                                tone="success"
+                                title="检测到 PR/MR 已合并"
+                                time={time}
+                              />
+                            )
+                          case 'comment.injected':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<SendIcon sx={{ fontSize: 14 }} />}
+                                tone="success"
+                                title="引导评论已送达智能体"
+                                time={time}
+                              />
+                            )
+                          case 'workflow.started':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<AccountTreeIcon sx={{ fontSize: 15 }} />}
+                                tone="primary"
+                                title={`工作流开始 · ${env?.payload?.workflowName || ''}`}
+                                time={time}
+                              >
+                                <Typography variant="caption" color="text.secondary">
+                                  节点依赖满足后自动执行，可在上方查看实时状态。
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'workflow.stage_completed': {
+                            const files: string[] = Array.isArray(env?.payload?.files)
+                              ? env.payload.files
+                              : []
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<CheckCircleIcon sx={{ fontSize: 15 }} />}
+                                tone="success"
+                                title={`节点完成 · ${env?.payload?.stageName || env?.payload?.stageKey || ''}`}
+                                time={time}
+                              >
+                                <Box sx={{ display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
+                                  {env?.payload?.branch && (
+                                    <Chip
+                                      size="small"
+                                      variant="outlined"
+                                      label={env.payload.branch}
+                                      sx={{ height: 20, fontSize: 10 }}
+                                    />
+                                  )}
+                                  {env?.payload?.headSha && (
+                                    <Chip
+                                      size="small"
+                                      variant="outlined"
+                                      label={env.payload.headSha.slice(0, 8)}
+                                      sx={{ height: 20, fontSize: 10 }}
+                                    />
+                                  )}
+                                  {files.length > 0 && (
+                                    <Tooltip title={files.join('\n')}>
+                                      <Chip
+                                        size="small"
+                                        variant="outlined"
+                                        label={`${files.length} 个文件`}
+                                        sx={{ height: 20, fontSize: 10 }}
+                                      />
+                                    </Tooltip>
+                                  )}
+                                </Box>
+                              </TimelineRow>
+                            )
+                          }
+                          case 'workflow.stage_skipped':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<RadioButtonUncheckedIcon sx={{ fontSize: 15 }} />}
+                                tone="muted"
+                                title={`节点跳过 · ${env?.payload?.stageName || env?.payload?.stageKey || ''}`}
+                                time={time}
+                              >
+                                {env?.payload?.reason && (
+                                  <Typography variant="caption" color="text.secondary">
+                                    条件：{env.payload.reason}
+                                  </Typography>
+                                )}
+                              </TimelineRow>
+                            )
+                          case 'workflow.stage_failed':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<CancelIcon sx={{ fontSize: 15 }} />}
+                                tone="error"
+                                title={`节点失败 · ${env?.payload?.stageName || env?.payload?.stageKey || ''}`}
+                                time={time}
+                              >
+                                <Alert severity="error">
+                                  {env?.payload?.error || env?.payload?.reason || '节点执行失败'}
+                                </Alert>
+                              </TimelineRow>
+                            )
+                          case 'workflow.completed':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<CheckCircleIcon sx={{ fontSize: 15 }} />}
+                                tone="success"
+                                title="工作流全部完成"
+                                time={time}
+                              >
+                                <Typography variant="caption" color="text.secondary">
+                                  所有节点已完成，任务进入审核。
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'workflow.rewound':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<AutorenewIcon sx={{ fontSize: 15 }} />}
+                                tone="warning"
+                                title={`返工 · 从「${env?.payload?.fromStage || ''}」开始`}
+                                time={time}
+                              >
+                                <Typography variant="caption" color="text.secondary">
+                                  该节点及其下游已重置，等待重新执行。
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'workflow.rework_reset':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<AutorenewIcon sx={{ fontSize: 15 }} />}
+                                tone="warning"
+                                title="返工重置"
+                                time={time}
+                              >
+                                <Typography variant="caption" color="text.secondary">
+                                  已重置汇点节点，等待重跑。
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          case 'workflow.retry_reset':
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<AutorenewIcon sx={{ fontSize: 15 }} />}
+                                tone="warning"
+                                title="失败节点已重置"
+                                time={time}
+                              >
+                                <Typography variant="caption" color="text.secondary">
+                                  解除阻塞后失败节点将重新执行。
+                                </Typography>
+                              </TimelineRow>
+                            )
+                          default:
+                            return (
+                              <TimelineRow
+                                key={i}
+                                icon={<RadioButtonUncheckedIcon sx={{ fontSize: 14 }} />}
+                                tone="muted"
+                                title={it.kind}
+                                time={time}
+                              />
+                            )
+                        }
+                      })}
+                    </Box>
+                  )}
+                  <div ref={bottomRef} />
+                </Box>
+                <Box
+                  sx={{
+                    p: 2,
+                    borderTop: '1px solid',
+                    borderColor: 'divider',
+                    bgcolor: 'background.paper',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
+                    <SmartToyIcon sx={{ fontSize: 15, color: 'primary.main', flexShrink: 0 }} />
+                    <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>
+                      {commentHint}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      color="text.disabled"
+                      sx={{ display: { xs: 'none', sm: 'block' }, flexShrink: 0 }}
+                    >
+                      Ctrl + Enter 发送
+                    </Typography>
+                  </Box>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      gap: 1,
+                      alignItems: 'flex-end',
+                      p: 0.75,
+                      pl: 1.5,
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      borderRadius: 2,
+                      bgcolor: 'background.default',
+                      transition: 'border-color .15s, box-shadow .15s',
+                      '&:focus-within': {
+                        borderColor: 'primary.main',
+                        boxShadow: (theme) =>
+                          `0 0 0 3px ${alpha(theme.palette.primary.main, 0.09)}`,
+                      },
+                    }}
+                  >
+                    <TextField
+                      fullWidth
+                      multiline
+                      maxRows={5}
+                      variant="standard"
+                      placeholder="输入评论，引导智能体或记录评审意见…"
+                      value={comment}
+                      onChange={(e) => setComment(e.target.value)}
+                      slotProps={{
+                        input: { disableUnderline: true, sx: { py: 0.75, fontSize: 14 } },
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                          e.preventDefault()
+                          void sendComment()
+                        }
+                      }}
+                    />
+                    <Button
+                      variant="contained"
+                      onClick={() => void sendComment()}
+                      disabled={busy || !comment.trim()}
+                      sx={{ minWidth: 38, width: 38, minHeight: 38, height: 38, px: 0 }}
+                      aria-label="发送评论"
+                    >
+                      <SendIcon fontSize="small" />
+                    </Button>
+                  </Box>
+                </Box>
+              </>
+            )}
+
+            {tab === 1 && (
+              <Box sx={{ p: { xs: 2.5, md: 3.5 } }}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
+                  <Box sx={{ flexGrow: 1 }}>
+                    <Typography variant="subtitle1" sx={{ fontSize: 15 }}>
+                      任务内容
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      智能体执行时使用的完整需求与上下文
+                    </Typography>
+                  </Box>
+                  {task.content && (
+                    <Chip size="small" variant="outlined" label={`${task.content.length} 字`} />
+                  )}
+                </Box>
+                {task.content ? (
+                  <Paper
+                    elevation={0}
+                    sx={{
+                      p: { xs: 2, md: 3 },
+                      bgcolor: 'background.default',
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      borderRadius: 1.5,
+                      whiteSpace: 'pre-wrap',
+                    }}
+                  >
+                    <Markdown text={task.content} />
+                  </Paper>
+                ) : (
+                  <EmptyState
+                    title="还没有任务说明"
+                    desc="可在看板中编辑任务，补充需求背景、验收标准和相关上下文。"
+                  />
+                )}
+                <Divider sx={{ my: 3 }} />
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  display="block"
+                  sx={{ mb: 0.75 }}
+                >
+                  完整任务 ID
+                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                  <Typography
+                    variant="body2"
+                    sx={{
+                      fontFamily: 'monospace',
+                      wordBreak: 'break-all',
+                      color: 'text.secondary',
+                    }}
+                  >
+                    {task.id}
+                  </Typography>
+                  <Tooltip title="复制任务 ID">
+                    <IconButton
+                      size="small"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(task.id)
+                          toast('任务 ID 已复制', 'success')
+                        } catch {
+                          toast('复制失败，请手动复制', 'error')
+                        }
+                      }}
+                    >
+                      <ContentCopyIcon sx={{ fontSize: 15 }} />
+                    </IconButton>
+                  </Tooltip>
+                </Box>
               </Box>
             )}
-            <div ref={bottomRef} />
-          </Box>
-          <Box sx={{ p: 2, borderTop: '1px solid', borderColor: 'divider', bgcolor: 'background.paper', flexShrink: 0 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
-              <SmartToyIcon sx={{ fontSize: 15, color: 'primary.main', flexShrink: 0 }} />
-              <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>{commentHint}</Typography>
-              <Typography variant="caption" color="text.disabled" sx={{ display: { xs: 'none', sm: 'block' }, flexShrink: 0 }}>Ctrl + Enter 发送</Typography>
-            </Box>
-            <Box sx={{
-              display: 'flex', gap: 1, alignItems: 'flex-end', p: 0.75, pl: 1.5,
-              border: '1px solid', borderColor: 'divider', borderRadius: 2, bgcolor: 'background.default',
-              transition: 'border-color .15s, box-shadow .15s',
-              '&:focus-within': { borderColor: 'primary.main', boxShadow: theme => `0 0 0 3px ${alpha(theme.palette.primary.main, 0.09)}` },
-            }}>
-              <TextField fullWidth multiline maxRows={5} variant="standard" placeholder="输入评论，引导智能体或记录评审意见…" value={comment} onChange={e => setComment(e.target.value)}
-                slotProps={{ input: { disableUnderline: true, sx: { py: 0.75, fontSize: 14 } } }}
-                onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void sendComment() } }} />
-              <Button variant="contained" onClick={() => void sendComment()} disabled={busy || !comment.trim()} sx={{ minWidth: 38, width: 38, minHeight: 38, height: 38, px: 0 }} aria-label="发送评论"><SendIcon fontSize="small" /></Button>
-            </Box>
-          </Box>
-        </>
-      )}
 
-      {tab === 1 && (
-        <Box sx={{ p: { xs: 2.5, md: 3.5 } }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
-            <Box sx={{ flexGrow: 1 }}>
-              <Typography variant="subtitle1" sx={{ fontSize: 15 }}>任务内容</Typography>
-              <Typography variant="caption" color="text.secondary">智能体执行时使用的完整需求与上下文</Typography>
-            </Box>
-            {task.content && <Chip size="small" variant="outlined" label={`${task.content.length} 字`} />}
-          </Box>
-          {task.content ? (
-            <Paper elevation={0} sx={{ p: { xs: 2, md: 3 }, bgcolor: 'background.default', border: '1px solid', borderColor: 'divider', borderRadius: 1.5, whiteSpace: 'pre-wrap' }}>
-              <Markdown text={task.content} />
-            </Paper>
-          ) : (
-            <EmptyState title="还没有任务说明" desc="可在看板中编辑任务，补充需求背景、验收标准和相关上下文。" />
-          )}
-          <Divider sx={{ my: 3 }} />
-          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.75 }}>完整任务 ID</Typography>
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Typography variant="body2" sx={{ fontFamily: 'monospace', wordBreak: 'break-all', color: 'text.secondary' }}>{task.id}</Typography>
-            <Tooltip title="复制任务 ID">
-              <IconButton size="small" onClick={async () => {
-                try { await navigator.clipboard.writeText(task.id); toast('任务 ID 已复制', 'success') }
-                catch { toast('复制失败，请手动复制', 'error') }
-              }}><ContentCopyIcon sx={{ fontSize: 15 }} /></IconButton>
-            </Tooltip>
-          </Box>
-        </Box>
-      )}
-
-      {tab === 2 && data?.workflow && (
-        <WorkflowFlowPanel
-          workflow={data.workflow}
-          runs={data.runs || []}
-          projects={projects}
-          agents={agents}
-          taskStatus={task.status}
-          workflowInputs={task.workflowInputs}
-          isAdmin={isAdmin}
-          onRewind={(key) => action(() => post(`/tasks/${taskId}/rewind`, { fromStage: key }), `已重置节点「${key}」及其下游`)}
-          onSkip={(key) => action(() => post(`/tasks/${taskId}/stages/${key}/skip`), `已跳过节点「${key}」`)}
-        />
-      )}
+            {tab === 2 && data?.workflow && (
+              <WorkflowFlowPanel
+                workflow={data.workflow}
+                runs={data.runs || []}
+                projects={projects}
+                agents={agents}
+                taskStatus={task.status}
+                workflowInputs={task.workflowInputs}
+                isAdmin={isAdmin}
+                onRewind={(key) =>
+                  action(
+                    () => post(`/tasks/${taskId}/rewind`, { fromStage: key }),
+                    `已重置节点「${key}」及其下游`,
+                  )
+                }
+                onSkip={(key) =>
+                  action(() => post(`/tasks/${taskId}/stages/${key}/skip`), `已跳过节点「${key}」`)
+                }
+              />
+            )}
           </Paper>
 
-          <Box component="aside" sx={{
-            display: 'flex', flexDirection: 'column', gap: 2, pb: 0.5,
-            position: { xs: 'static', lg: 'sticky' }, top: { lg: 24 }, alignSelf: 'start',
-            maxHeight: { lg: 'calc(100vh - 205px)' }, overflowY: { xs: 'visible', lg: 'auto' },
-          }}>
-            <Paper elevation={0} sx={{
-              p: 2.25, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 2, flexShrink: 0,
-              boxShadow: theme => task.status === 'review' ? `inset 3px 0 0 ${theme.palette.secondary.main}` : 'none',
-            }}>
+          <Box
+            component="aside"
+            sx={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              pb: 0.5,
+              position: { xs: 'static', lg: 'sticky' },
+              top: { lg: 24 },
+              alignSelf: 'start',
+              maxHeight: { lg: 'calc(100vh - 205px)' },
+              overflowY: { xs: 'visible', lg: 'auto' },
+            }}
+          >
+            <Paper
+              elevation={0}
+              sx={{
+                p: 2.25,
+                bgcolor: 'background.paper',
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 2,
+                flexShrink: 0,
+                boxShadow: (theme) =>
+                  task.status === 'review'
+                    ? `inset 3px 0 0 ${theme.palette.secondary.main}`
+                    : 'none',
+              }}
+            >
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, mb: 2 }}>
-                <Box sx={{ width: 32, height: 32, borderRadius: 1.25, display: 'grid', placeItems: 'center', bgcolor: 'action.selected', color: 'primary.main' }}>
+                <Box
+                  sx={{
+                    width: 32,
+                    height: 32,
+                    borderRadius: 1.25,
+                    display: 'grid',
+                    placeItems: 'center',
+                    bgcolor: 'action.selected',
+                    color: 'primary.main',
+                  }}
+                >
                   <RateReviewIcon sx={{ fontSize: 18 }} />
                 </Box>
                 <Box sx={{ flexGrow: 1 }}>
                   <Typography variant="subtitle2">交付与审核</Typography>
-                  <Typography variant="caption" color="text.secondary">确认成果已完整交付</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    确认成果已完整交付
+                  </Typography>
                 </Box>
-                <Chip size="small" label={deliveryStateLabel(deliveriesMerged ? 'merged' : deliveries.find(d => d.prState !== 'merged')?.prState || task.prState)}
-                  color={deliveryReady ? 'success' : 'default'} variant={deliveryReady ? 'filled' : 'outlined'} />
+                <Chip
+                  size="small"
+                  label={deliveryStateLabel(
+                    deliveriesMerged
+                      ? 'merged'
+                      : deliveries.find((d) => d.prState !== 'merged')?.prState || task.prState,
+                  )}
+                  color={deliveryReady ? 'success' : 'default'}
+                  variant={deliveryReady ? 'filled' : 'outlined'}
+                />
               </Box>
 
-              <Box sx={{ p: 1.5, mb: 1.75, borderRadius: 1.5, bgcolor: deliveryReady ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.10 : 0.06) : 'action.hover' }}>
-                <Typography variant="body2" fontWeight={650}>{deliveryReady ? '交付已就绪' : task.prState === 'local' ? '本地成果待确认' : '等待交付合并'}</Typography>
-                <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25, lineHeight: 1.6 }}>
-                  {deliveryReady ? '所有交付均已合并，可以批准并完成任务。' : task.prState === 'local' ? '核对变更后，由管理员人工确认即可批准。' : '检测或补充 PR/MR 状态后再批准交付。'}
+              <Box
+                sx={{
+                  p: 1.5,
+                  mb: 1.75,
+                  borderRadius: 1.5,
+                  bgcolor: deliveryReady
+                    ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.1 : 0.06)
+                    : 'action.hover',
+                }}
+              >
+                <Typography variant="body2" fontWeight={650}>
+                  {deliveryReady
+                    ? '交付已就绪'
+                    : task.prState === 'local'
+                      ? '本地成果待确认'
+                      : '等待交付合并'}
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mt: 0.25, lineHeight: 1.6 }}
+                >
+                  {deliveryReady
+                    ? '所有交付均已合并，可以批准并完成任务。'
+                    : task.prState === 'local'
+                      ? '核对变更后，由管理员人工确认即可批准。'
+                      : '检测或补充 PR/MR 状态后再批准交付。'}
                 </Typography>
               </Box>
 
@@ -613,100 +1594,312 @@ export default function TaskPage() {
                   {deliveries.length > 1 && (
                     <Box sx={{ mb: 0.25 }}>
                       <Box sx={{ display: 'flex', justifyContent: 'space-between', mb: 0.75 }}>
-                        <Typography variant="caption" color="text.secondary">合并进度</Typography>
-                        <Typography variant="caption" fontWeight={650}>{deliveries.filter(d => d.prState === 'merged').length}/{deliveries.length}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          合并进度
+                        </Typography>
+                        <Typography variant="caption" fontWeight={650}>
+                          {deliveries.filter((d) => d.prState === 'merged').length}/
+                          {deliveries.length}
+                        </Typography>
                       </Box>
-                      <LinearProgress variant="determinate" color="success" value={(deliveries.filter(d => d.prState === 'merged').length / deliveries.length) * 100} sx={{ height: 5, borderRadius: 3 }} />
+                      <LinearProgress
+                        variant="determinate"
+                        color="success"
+                        value={
+                          (deliveries.filter((d) => d.prState === 'merged').length /
+                            deliveries.length) *
+                          100
+                        }
+                        sx={{ height: 5, borderRadius: 3 }}
+                      />
                     </Box>
                   )}
-                  {deliveries.map(d => (
-                    <DeliveryRow key={d.id} d={d} projectName={projects.find(p => p.id === d.projectId)?.name || d.projectId} onSaved={refresh} />
+                  {deliveries.map((d) => (
+                    <DeliveryRow
+                      key={d.id}
+                      d={d}
+                      projectName={projects.find((p) => p.id === d.projectId)?.name || d.projectId}
+                      onSaved={refresh}
+                    />
                   ))}
-                  <Button size="small" variant="outlined" startIcon={<RefreshIcon />} disabled={busy}
-                    onClick={() => action(() => post(`/tasks/${taskId}/check-merge`), '合并检测完成')}>检测全部交付</Button>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<RefreshIcon />}
+                    disabled={busy}
+                    onClick={() =>
+                      action(() => post(`/tasks/${taskId}/check-merge`), '合并检测完成')
+                    }
+                  >
+                    检测全部交付
+                  </Button>
                   {task.status === 'review' && !deliveriesMerged && isAdmin && (
-                    <FormControlLabel control={<Checkbox size="small" checked={manualConfirm} onChange={e => setManualConfirm(e.target.checked)} />}
-                      label={<Typography variant="caption">人工确认全部已合并（保留审计记录）</Typography>} sx={{ alignItems: 'flex-start', mt: 0.25, '& .MuiCheckbox-root': { mt: -0.5 } }} />
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={manualConfirm}
+                          onChange={(e) => setManualConfirm(e.target.checked)}
+                        />
+                      }
+                      label={
+                        <Typography variant="caption">
+                          人工确认全部已合并（保留审计记录）
+                        </Typography>
+                      }
+                      sx={{
+                        alignItems: 'flex-start',
+                        mt: 0.25,
+                        '& .MuiCheckbox-root': { mt: -0.5 },
+                      }}
+                    />
                   )}
                   {task.status === 'review' && !deliveriesMerged && !isAdmin && (
-                    <Typography variant="caption" color="text.secondary">尚未全部合并；需管理员人工确认或等待自动检测。</Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      尚未全部合并；需管理员人工确认或等待自动检测。
+                    </Typography>
                   )}
                 </Box>
               ) : (
                 <Box sx={{ display: 'grid', gap: 1.25 }}>
                   <MetaRow k="分支" v={<code>{task.branch || '—'}</code>} />
-                  {pr?.prUrl && <MetaRow k="链接" v={<Link href={pr.prUrl} target="_blank" rel="noreferrer">打开 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} /></Link>} />}
-                  {!pr?.prUrl && pr?.createUrl && task.status === 'review' && (
-                    <MetaRow k="创建" v={<Link href={pr.createUrl} target="_blank" rel="noreferrer">从分支创建 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} /></Link>} />
+                  {pr?.prUrl && (
+                    <MetaRow
+                      k="链接"
+                      v={
+                        <Link href={pr.prUrl} target="_blank" rel="noreferrer">
+                          打开 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} />
+                        </Link>
+                      }
+                    />
                   )}
-                  {task.mergeCommit && <MetaRow k="合并提交" v={<code>{task.mergeCommit.slice(0, 12)}</code>} />}
-                  <Button size="small" variant="outlined" startIcon={<RefreshIcon />} disabled={busy} onClick={() => action(() => post(`/tasks/${taskId}/check-merge`), '合并检测完成')}>检测合并状态</Button>
+                  {!pr?.prUrl && pr?.createUrl && task.status === 'review' && (
+                    <MetaRow
+                      k="创建"
+                      v={
+                        <Link href={pr.createUrl} target="_blank" rel="noreferrer">
+                          从分支创建 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} />
+                        </Link>
+                      }
+                    />
+                  )}
+                  {task.mergeCommit && (
+                    <MetaRow k="合并提交" v={<code>{task.mergeCommit.slice(0, 12)}</code>} />
+                  )}
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    startIcon={<RefreshIcon />}
+                    disabled={busy}
+                    onClick={() =>
+                      action(() => post(`/tasks/${taskId}/check-merge`), '合并检测完成')
+                    }
+                  >
+                    检测合并状态
+                  </Button>
                   {task.status === 'review' && task.prState !== 'merged' && isAdmin && (
-                    <FormControlLabel control={<Checkbox size="small" checked={manualConfirm} onChange={e => setManualConfirm(e.target.checked)} />}
-                      label={<Typography variant="caption">人工确认已合并（保留审计记录）</Typography>} sx={{ alignItems: 'flex-start', mt: 0.25, '& .MuiCheckbox-root': { mt: -0.5 } }} />
+                    <FormControlLabel
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={manualConfirm}
+                          onChange={(e) => setManualConfirm(e.target.checked)}
+                        />
+                      }
+                      label={
+                        <Typography variant="caption">人工确认已合并（保留审计记录）</Typography>
+                      }
+                      sx={{
+                        alignItems: 'flex-start',
+                        mt: 0.25,
+                        '& .MuiCheckbox-root': { mt: -0.5 },
+                      }}
+                    />
                   )}
                   {task.status === 'review' && task.prState !== 'merged' && !isAdmin && (
-                    <Typography variant="caption" color="text.secondary">尚未检测到合并；需管理员人工确认或等待自动检测。</Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      尚未检测到合并；需管理员人工确认或等待自动检测。
+                    </Typography>
                   )}
                 </Box>
               )}
             </Paper>
 
-            <Paper elevation={0} sx={{ p: 2.25, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 2, flexShrink: 0 }}>
+            <Paper
+              elevation={0}
+              sx={{
+                p: 2.25,
+                bgcolor: 'background.paper',
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 2,
+                flexShrink: 0,
+              }}
+            >
               <Box sx={{ display: 'flex', alignItems: 'center', mb: 2 }}>
-                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>任务信息</Typography>
-                <Typography variant="caption" color="text.disabled" sx={{ fontFamily: 'monospace' }}>v{task.version}</Typography>
+                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+                  任务信息
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.disabled"
+                  sx={{ fontFamily: 'monospace' }}
+                >
+                  v{task.version}
+                </Typography>
               </Box>
               <Box sx={{ display: 'grid', gap: 1.5 }}>
                 <MetaRow k="所属项目" v={data?.project?.name || '—'} />
                 <MetaRow k="优先级" v={task.priority === 0 ? '普通' : `P${task.priority}`} />
-                <MetaRow k="标签" v={parseJson<string[]>(task.tags, []).length > 0 ? (
-                  <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
-                    {parseJson<string[]>(task.tags, []).map(tag => <Chip key={tag} size="small" variant="outlined" label={tag} sx={{ height: 21, fontSize: 11 }} />)}
-                  </Box>
-                ) : '—'} />
+                <MetaRow
+                  k="标签"
+                  v={
+                    parseJson<string[]>(task.tags, []).length > 0 ? (
+                      <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                        {parseJson<string[]>(task.tags, []).map((tag) => (
+                          <Chip
+                            key={tag}
+                            size="small"
+                            variant="outlined"
+                            label={tag}
+                            sx={{ height: 21, fontSize: 11 }}
+                          />
+                        ))}
+                      </Box>
+                    ) : (
+                      '—'
+                    )
+                  }
+                />
                 <MetaRow k="创建时间" v={task.createdAt?.replace('T', ' ').slice(0, 16)} />
                 <MetaRow k="最近更新" v={task.updatedAt?.replace('T', ' ').slice(0, 16)} />
               </Box>
             </Paper>
 
-            <Paper elevation={0} sx={{ p: 2.25, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 2, flexShrink: 0 }}>
+            <Paper
+              elevation={0}
+              sx={{
+                p: 2.25,
+                bgcolor: 'background.paper',
+                border: '1px solid',
+                borderColor: 'divider',
+                borderRadius: 2,
+                flexShrink: 0,
+              }}
+            >
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1.75 }}>
-                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>运行记录</Typography>
-                <Chip size="small" variant="outlined" label={`${data?.runs.length || 0} 次`} sx={{ height: 21 }} />
+                <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+                  运行记录
+                </Typography>
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={`${data?.runs.length || 0} 次`}
+                  sx={{ height: 21 }}
+                />
               </Box>
               <Box sx={{ display: 'grid', gap: 1, maxHeight: 300, overflowY: 'auto', pr: 0.25 }}>
-                {(data?.runs || []).map(r => (
-                  <Box key={r.id} sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1.25, bgcolor: 'background.default' }}>
-                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                      <Typography variant="caption" fontWeight={650} sx={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {(data?.runs || []).map((r) => (
+                  <Box
+                    key={r.id}
+                    sx={{
+                      p: 1.25,
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      borderRadius: 1.25,
+                      bgcolor: 'background.default',
+                    }}
+                  >
+                    <Box
+                      sx={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 1,
+                      }}
+                    >
+                      <Typography
+                        variant="caption"
+                        fontWeight={650}
+                        sx={{
+                          minWidth: 0,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
                         {r.stageKey || '任务执行'}
                       </Typography>
-                      <Chip size="small" label={RUN_STATUS_META[r.status]?.label || r.status}
-                        color={r.status === 'finished' ? 'success' : r.status === 'running' ? 'primary' : ['failed', 'cancelled'].includes(r.status) ? 'error' : 'default'}
-                        sx={{ height: 20, fontSize: 10.5, flexShrink: 0 }} />
+                      <Chip
+                        size="small"
+                        label={RUN_STATUS_META[r.status]?.label || r.status}
+                        color={
+                          r.status === 'finished'
+                            ? 'success'
+                            : r.status === 'running'
+                              ? 'primary'
+                              : ['failed', 'cancelled'].includes(r.status)
+                                ? 'error'
+                                : 'default'
+                        }
+                        sx={{ height: 20, fontSize: 10.5, flexShrink: 0 }}
+                      />
                     </Box>
-                    <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.75 }}>
-                      {agents.find(a => a.id === r.agentId)?.name || '智能体'} · {r.nodeId === 'local' ? '本地节点' : '远程节点'}
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      display="block"
+                      sx={{ mt: 0.75 }}
+                    >
+                      {agents.find((a) => a.id === r.agentId)?.name || '智能体'} ·{' '}
+                      {r.nodeId === 'local' ? '本地节点' : '远程节点'}
                     </Typography>
-                    <Typography variant="caption" color="text.disabled" display="block" sx={{ mt: 0.25 }}>
+                    <Typography
+                      variant="caption"
+                      color="text.disabled"
+                      display="block"
+                      sx={{ mt: 0.25 }}
+                    >
                       {r.startedAt?.replace('T', ' ').slice(5, 16)} · {r.turnCount} 轮
-                      {fmtDuration(r.startedAt, r.endedAt) ? ` · ${fmtDuration(r.startedAt, r.endedAt)}` : ''}
+                      {fmtDuration(r.startedAt, r.endedAt)
+                        ? ` · ${fmtDuration(r.startedAt, r.endedAt)}`
+                        : ''}
                       {r.usageTokens > 0 ? ` · ${r.usageTokens} tokens` : ''}
                       {r.retryCount > 0 ? ` · 重试 #${r.retryCount}` : ''}
                     </Typography>
-                    {r.stopReason && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>{r.stopReason}</Typography>}
+                    {r.stopReason && (
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        display="block"
+                        sx={{ mt: 0.5 }}
+                      >
+                        {r.stopReason}
+                      </Typography>
+                    )}
                     {r.acpSessionId && (
                       <Tooltip title="ACP 会话 ID（CLI 子进程内的会话；重试时尝试续接）">
-                        <Typography variant="caption" color="text.disabled" display="block" sx={{ mt: 0.5, fontFamily: 'monospace', fontSize: 11 }}>
-                          会话 {r.acpSessionId.length > 20 ? `${r.acpSessionId.slice(0, 8)}…${r.acpSessionId.slice(-6)}` : r.acpSessionId}
+                        <Typography
+                          variant="caption"
+                          color="text.disabled"
+                          display="block"
+                          sx={{ mt: 0.5, fontFamily: 'monospace', fontSize: 11 }}
+                        >
+                          会话{' '}
+                          {r.acpSessionId.length > 20
+                            ? `${r.acpSessionId.slice(0, 8)}…${r.acpSessionId.slice(-6)}`
+                            : r.acpSessionId}
                         </Typography>
                       </Tooltip>
                     )}
                   </Box>
                 ))}
               </Box>
-              {(data?.runs || []).length === 0 && <Typography variant="body2" color="text.secondary">还没有运行记录</Typography>}
+              {(data?.runs || []).length === 0 && (
+                <Typography variant="body2" color="text.secondary">
+                  还没有运行记录
+                </Typography>
+              )}
             </Paper>
           </Box>
         </Box>
@@ -715,14 +1908,39 @@ export default function TaskPage() {
       <Dialog open={rejectOpen} onClose={() => setRejectOpen(false)} fullWidth maxWidth="xs">
         <DialogTitle>驳回返工</DialogTitle>
         <DialogContent>
-          <TextField autoFocus fullWidth multiline minRows={3} label="评审意见（作为返工指令）" value={rejectReason} onChange={e => setRejectReason(e.target.value)} sx={{ mt: 1 }} />
+          <TextField
+            autoFocus
+            fullWidth
+            multiline
+            minRows={3}
+            label="评审意见（作为返工指令）"
+            value={rejectReason}
+            onChange={(e) => setRejectReason(e.target.value)}
+            sx={{ mt: 1 }}
+          />
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={() => setRejectOpen(false)}>取消</Button>
-          <Button variant="contained" color="error" disabled={!rejectReason.trim() || busy} onClick={async () => {
-            await action(() => post(`/tasks/${taskId}/transition`, { to: 'ready', reason: rejectReason, expectedVersion: task.version }), '已驳回，任务回到待办')
-            setRejectOpen(false); setRejectReason('')
-          }}>确认驳回</Button>
+          <Button
+            variant="contained"
+            color="error"
+            disabled={!rejectReason.trim() || busy}
+            onClick={async () => {
+              await action(
+                () =>
+                  post(`/tasks/${taskId}/transition`, {
+                    to: 'ready',
+                    reason: rejectReason,
+                    expectedVersion: task.version,
+                  }),
+                '已驳回，任务回到待办',
+              )
+              setRejectOpen(false)
+              setRejectReason('')
+            }}
+          >
+            确认驳回
+          </Button>
         </DialogActions>
       </Dialog>
     </Box>
@@ -733,34 +1951,94 @@ type TimelineTone = 'default' | 'primary' | 'success' | 'warning' | 'error' | 'm
 
 function useTimelineTone(tone: TimelineTone) {
   const theme = useTheme()
-  const color = tone === 'primary' ? theme.palette.primary.main
-    : tone === 'success' ? theme.palette.success.main
-    : tone === 'warning' ? theme.palette.warning.main
-    : tone === 'error' ? theme.palette.error.main
-    : theme.palette.text.secondary
+  const color =
+    tone === 'primary'
+      ? theme.palette.primary.main
+      : tone === 'success'
+        ? theme.palette.success.main
+        : tone === 'warning'
+          ? theme.palette.warning.main
+          : tone === 'error'
+            ? theme.palette.error.main
+            : theme.palette.text.secondary
   return { color, bg: alpha(color, theme.palette.mode === 'dark' ? 0.16 : 0.09) }
 }
 
-function TimelineRow({ icon, node, tone = 'default', title, time, children }: {
-  icon?: React.ReactNode; node?: React.ReactNode; tone?: TimelineTone
-  title: string; time?: string; children?: React.ReactNode
+function TimelineRow({
+  icon,
+  node,
+  tone = 'default',
+  title,
+  time,
+  children,
+}: {
+  icon?: React.ReactNode
+  node?: React.ReactNode
+  tone?: TimelineTone
+  title: string
+  time?: string
+  children?: React.ReactNode
 }) {
   const t = useTimelineTone(tone)
   return (
-    <Box sx={{ position: 'relative', display: 'flex', gap: 1.5, pb: 1.5 }}>
-      <Box sx={{ position: 'relative', zIndex: 1, width: 28, flexShrink: 0, display: 'flex', justifyContent: 'center', pt: 0.25 }}>
+    <Box
+      sx={{
+        position: 'relative',
+        display: 'flex',
+        gap: 1.5,
+        pb: 1.5,
+        contentVisibility: 'auto',
+        containIntrinsicSize: '120px',
+      }}
+    >
+      <Box
+        sx={{
+          position: 'relative',
+          zIndex: 1,
+          width: 28,
+          flexShrink: 0,
+          display: 'flex',
+          justifyContent: 'center',
+          pt: 0.25,
+        }}
+      >
         {node || (
-          <Box sx={{
-            width: 26, height: 26, borderRadius: '50%', bgcolor: t.bg, color: t.color,
-            display: 'grid', placeItems: 'center', border: '2px solid', borderColor: 'background.paper',
-            boxShadow: theme => `0 0 0 1px ${theme.palette.divider}`,
-          }}>{icon}</Box>
+          <Box
+            sx={{
+              width: 26,
+              height: 26,
+              borderRadius: '50%',
+              bgcolor: t.bg,
+              color: t.color,
+              display: 'grid',
+              placeItems: 'center',
+              border: '2px solid',
+              borderColor: 'background.paper',
+              boxShadow: (theme) => `0 0 0 1px ${theme.palette.divider}`,
+            }}
+          >
+            {icon}
+          </Box>
         )}
       </Box>
       <Box sx={{ flexGrow: 1, minWidth: 0, pt: 0.25 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography variant="body2" fontWeight={650} sx={{ lineHeight: 1.4, minWidth: 0, wordBreak: 'break-word' }}>{title}</Typography>
-          {time && <Typography variant="caption" color="text.secondary" sx={{ ml: 'auto', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{time}</Typography>}
+          <Typography
+            variant="body2"
+            fontWeight={650}
+            sx={{ lineHeight: 1.4, minWidth: 0, wordBreak: 'break-word' }}
+          >
+            {title}
+          </Typography>
+          {time && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ ml: 'auto', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+            >
+              {time}
+            </Typography>
+          )}
         </Box>
         {children && <Box sx={{ mt: 1 }}>{children}</Box>}
       </Box>
@@ -777,7 +2055,15 @@ const RUN_STATUS_META: Record<string, { label: string; tone: TimelineTone }> = {
 }
 
 /** Run 里程碑：头部始终可见；思考与工具调用可折叠，智能体输出始终展示。 */
-function RunTimelineGroup({ entry, run, signal }: { entry: RunEntry; run?: Run; signal: ExpandSignal }) {
+function RunTimelineGroup({
+  entry,
+  run,
+  signal,
+}: {
+  entry: RunEntry
+  run?: Run
+  signal: ExpandSignal
+}) {
   const live = run?.status === 'running'
   const meta = (run && RUN_STATUS_META[run.status]) || { label: '已结束', tone: 'muted' as const }
   const t = useTimelineTone(meta.tone)
@@ -785,9 +2071,14 @@ function RunTimelineGroup({ entry, run, signal }: { entry: RunEntry; run?: Run; 
   const startAt = entry.start?.createdAt || entry.at
   const lastAt = entry.items.length > 0 ? entry.items[entry.items.length - 1].at : entry.at
   const endAt = run?.endedAt || (live ? undefined : lastAt)
-  const tools = entry.items.filter((it): it is Extract<ProcessItem, { kind: 'tool' }> => it.kind === 'tool')
-  const thoughtChars = entry.items.reduce((n, it) => n + (it.kind === 'thought' ? it.text.length : 0), 0)
-  const messageCount = entry.items.filter(it => it.kind === 'message').length
+  const tools = entry.items.filter(
+    (it): it is Extract<ProcessItem, { kind: 'tool' }> => it.kind === 'tool',
+  )
+  const thoughtChars = entry.items.reduce(
+    (n, it) => n + (it.kind === 'thought' ? it.text.length : 0),
+    0,
+  )
+  const messageCount = entry.items.filter((it) => it.kind === 'message').length
   const stageName = entry.start?.payload?.stageName || run?.stageKey || ''
   const agentName = entry.start?.payload?.agentName || ''
   const title = stageName || `Run ${entry.runId.slice(0, 8)}`
@@ -800,35 +2091,94 @@ function RunTimelineGroup({ entry, run, signal }: { entry: RunEntry; run?: Run; 
     messageCount > 0 ? `${messageCount} 段输出` : '',
   ].filter(Boolean)
 
-  const icon = live
-    ? <AutorenewIcon sx={{ fontSize: 15 }} />
-    : meta.tone === 'error' ? <CancelIcon sx={{ fontSize: 15 }} /> : <CheckCircleIcon sx={{ fontSize: 15 }} />
+  const icon = live ? (
+    <AutorenewIcon sx={{ fontSize: 15 }} />
+  ) : meta.tone === 'error' ? (
+    <CancelIcon sx={{ fontSize: 15 }} />
+  ) : (
+    <CheckCircleIcon sx={{ fontSize: 15 }} />
+  )
 
   return (
-    <Box sx={{ position: 'relative', pb: 2 }}>
+    <Box
+      sx={{ position: 'relative', pb: 2, contentVisibility: 'auto', containIntrinsicSize: '320px' }}
+    >
       <Box sx={{ display: 'flex', gap: 1.5 }}>
-        <Box sx={{ position: 'relative', zIndex: 1, width: 28, flexShrink: 0, display: 'flex', justifyContent: 'center', pt: 0.25 }}>
-          <Box sx={{
-            width: 26, height: 26, borderRadius: '50%', bgcolor: t.bg, color: t.color,
-            display: 'grid', placeItems: 'center', border: '2px solid', borderColor: 'background.paper',
-            boxShadow: theme => `0 0 0 1px ${theme.palette.divider}`,
-          }}>{icon}</Box>
+        <Box
+          sx={{
+            position: 'relative',
+            zIndex: 1,
+            width: 28,
+            flexShrink: 0,
+            display: 'flex',
+            justifyContent: 'center',
+            pt: 0.25,
+          }}
+        >
+          <Box
+            sx={{
+              width: 26,
+              height: 26,
+              borderRadius: '50%',
+              bgcolor: t.bg,
+              color: t.color,
+              display: 'grid',
+              placeItems: 'center',
+              border: '2px solid',
+              borderColor: 'background.paper',
+              boxShadow: (theme) => `0 0 0 1px ${theme.palette.divider}`,
+            }}
+          >
+            {icon}
+          </Box>
         </Box>
         <Box sx={{ flexGrow: 1, minWidth: 0, pt: 0.25 }}>
           <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-            <Typography variant="body2" fontWeight={650} sx={{ lineHeight: 1.4, minWidth: 0, wordBreak: 'break-word' }}>{title}</Typography>
-            <Chip size="small" label={meta.label} sx={{ height: 19, fontSize: 10.5, fontWeight: 650, bgcolor: t.bg, color: t.color }} />
+            <Typography
+              variant="body2"
+              fontWeight={650}
+              sx={{ lineHeight: 1.4, minWidth: 0, wordBreak: 'break-word' }}
+            >
+              {title}
+            </Typography>
+            <Chip
+              size="small"
+              label={meta.label}
+              sx={{ height: 19, fontSize: 10.5, fontWeight: 650, bgcolor: t.bg, color: t.color }}
+            />
             {live && <CircularProgress size={11} />}
             <Box sx={{ flexGrow: 1 }} />
-            <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
-              {fmtEventTime(startAt)}{endAt ? ` → ${fmtEventTime(endAt)}` : ''}
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}
+            >
+              {fmtEventTime(startAt)}
+              {endAt ? ` → ${fmtEventTime(endAt)}` : ''}
             </Typography>
           </Box>
-          {stats.length > 0 && <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>{stats.join(' · ')}</Typography>}
+          {stats.length > 0 && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', mt: 0.25 }}
+            >
+              {stats.join(' · ')}
+            </Typography>
+          )}
         </Box>
       </Box>
       <Box sx={{ ml: '40px', mt: 1.25 }}>
-        <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'background.default', border: '1px solid', borderColor: 'divider', borderRadius: 1.5 }}>
+        <Paper
+          elevation={0}
+          sx={{
+            p: 1.5,
+            bgcolor: 'background.default',
+            border: '1px solid',
+            borderColor: 'divider',
+            borderRadius: 1.5,
+          }}
+        >
           <RunProcessBody items={entry.items} live={live} signal={signal} />
         </Paper>
       </Box>
@@ -836,11 +2186,23 @@ function RunTimelineGroup({ entry, run, signal }: { entry: RunEntry; run?: Run; 
   )
 }
 
-type SeqItem = { kind: 'thought'; text: string; at: string } | { kind: 'tool'; at: string; tool: ToolCallView }
-type RunBlock = { kind: 'process'; items: SeqItem[] } | { kind: 'message'; text: string } | { kind: 'plan'; entries: any[] }
+type SeqItem =
+  { kind: 'thought'; text: string; at: string } | { kind: 'tool'; at: string; tool: ToolCallView }
+type RunBlock =
+  | { kind: 'process'; items: SeqItem[] }
+  | { kind: 'message'; text: string }
+  | { kind: 'plan'; entries: any[] }
 
 /** Run 过程：以输出消息为界切块；块内保留思考/工具的真实穿插顺序。 */
-function RunProcessBody({ items, live, signal }: { items: ProcessItem[]; live: boolean; signal: ExpandSignal }) {
+function RunProcessBody({
+  items,
+  live,
+  signal,
+}: {
+  items: ProcessItem[]
+  live: boolean
+  signal: ExpandSignal
+}) {
   const blocks = useMemo(() => {
     const out: RunBlock[] = []
     for (const it of items) {
@@ -861,29 +2223,46 @@ function RunProcessBody({ items, live, signal }: { items: ProcessItem[]; live: b
   }, [items])
 
   if (blocks.length === 0) {
-    return <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>该 Run 没有过程明细。</Typography>
+    return (
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+        该 Run 没有过程明细。
+      </Typography>
+    )
   }
 
   return (
     <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 1.25 }}>
       {blocks.map((b, i) => {
         const isLast = i === blocks.length - 1
-        return b.kind === 'process'
-          ? <RunProcessSection key={i} items={b.items} live={live && isLast} signal={signal} />
-          : b.kind === 'message'
-            ? <RunOutputBlock key={i} text={b.text} live={live && isLast} />
-            : <RunPlanCard key={i} entries={b.entries} />
+        return b.kind === 'process' ? (
+          <RunProcessSection key={i} items={b.items} live={live && isLast} signal={signal} />
+        ) : b.kind === 'message' ? (
+          <RunOutputBlock key={i} text={b.text} live={live && isLast} />
+        ) : (
+          <RunPlanCard key={i} entries={b.entries} />
+        )
       })}
     </Box>
   )
 }
 
 /** 执行过程：默认折叠；展开后按发生顺序交替展示思考与工具调用。 */
-function RunProcessSection({ items, live, signal }: { items: SeqItem[]; live: boolean; signal: ExpandSignal }) {
+function RunProcessSection({
+  items,
+  live,
+  signal,
+}: {
+  items: SeqItem[]
+  live: boolean
+  signal: ExpandSignal
+}) {
   const [open, setOpen] = useState(false)
-  useEffect(() => { if (signal) setOpen(signal.open) }, [signal])
+  useEffect(() => {
+    if (signal) setOpen(signal.open)
+  }, [signal])
   const segments = useMemo(() => {
-    const out: Array<{ kind: 'thought'; text: string } | { kind: 'tools'; tools: ToolCallView[] }> = []
+    const out: Array<{ kind: 'thought'; text: string } | { kind: 'tools'; tools: ToolCallView[] }> =
+      []
     for (const it of items) {
       const last = out[out.length - 1]
       if (it.kind === 'thought') {
@@ -897,28 +2276,80 @@ function RunProcessSection({ items, live, signal }: { items: SeqItem[]; live: bo
     }
     return out
   }, [items])
-  const thoughtCount = segments.filter(s => s.kind === 'thought').length
+  const thoughtCount = segments.filter((s) => s.kind === 'thought').length
   const toolCount = items.length - thoughtCount
   return (
     <Box>
-      <Box onClick={() => setOpen(v => !v)} sx={{
-        display: 'inline-flex', alignItems: 'center', gap: 0.75, cursor: 'pointer',
-        color: 'text.secondary', py: 0.25, '&:hover': { color: 'text.primary' },
-      }}>
+      <Box
+        onClick={() => setOpen((v) => !v)}
+        sx={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 0.75,
+          cursor: 'pointer',
+          color: 'text.secondary',
+          py: 0.25,
+          '&:hover': { color: 'text.primary' },
+        }}
+      >
         <PsychologyOutlinedIcon sx={{ fontSize: 15 }} />
-        <Typography variant="caption" fontWeight={650}>执行过程</Typography>
-        {thoughtCount > 0 && <Chip size="small" variant="outlined" label={`思考 ${thoughtCount} 段`} sx={{ height: 17, fontSize: 10 }} />}
-        {toolCount > 0 && <Chip size="small" variant="outlined" label={`工具 ${toolCount} 次`} sx={{ height: 17, fontSize: 10 }} />}
+        <Typography variant="caption" fontWeight={650}>
+          执行过程
+        </Typography>
+        {thoughtCount > 0 && (
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`思考 ${thoughtCount} 段`}
+            sx={{ height: 17, fontSize: 10 }}
+          />
+        )}
+        {toolCount > 0 && (
+          <Chip
+            size="small"
+            variant="outlined"
+            label={`工具 ${toolCount} 次`}
+            sx={{ height: 17, fontSize: 10 }}
+          />
+        )}
         {live && <CircularProgress size={9} />}
-        <ExpandMoreIcon sx={{ fontSize: 16, transition: 'transform .15s', transform: open ? 'rotate(180deg)' : 'none' }} />
+        <ExpandMoreIcon
+          sx={{
+            fontSize: 16,
+            transition: 'transform .15s',
+            transform: open ? 'rotate(180deg)' : 'none',
+          }}
+        />
       </Box>
       <Collapse in={open} timeout="auto" unmountOnExit>
-        <Box sx={{ mt: 0.5, pl: 1.5, ml: 0.5, borderLeft: '2px solid', borderColor: 'divider', display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 0.6 }}>
-          {segments.map((seg, i) => seg.kind === 'thought'
-            ? <RunThought key={i} text={seg.text} live={live && i === segments.length - 1} signal={signal} />
-            : <Box key={i} sx={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 0.3 }}>
-                {seg.tools.map((t, j) => <ToolRow key={t.id || j} tool={t} />)}
-              </Box>)}
+        <Box
+          sx={{
+            mt: 0.5,
+            pl: 1.5,
+            ml: 0.5,
+            borderLeft: '2px solid',
+            borderColor: 'divider',
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0,1fr)',
+            gap: 0.6,
+          }}
+        >
+          {segments.map((seg, i) =>
+            seg.kind === 'thought' ? (
+              <RunThought
+                key={i}
+                text={seg.text}
+                live={live && i === segments.length - 1}
+                signal={signal}
+              />
+            ) : (
+              <Box key={i} sx={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 0.3 }}>
+                {seg.tools.map((t, j) => (
+                  <ToolRow key={t.id || j} tool={t} />
+                ))}
+              </Box>
+            ),
+          )}
         </Box>
       </Collapse>
     </Box>
@@ -928,27 +2359,75 @@ function RunProcessSection({ items, live, signal }: { items: SeqItem[]; live: bo
 /** 单段思考：折叠时只显示首行摘要，展开后看全文。 */
 function RunThought({ text, live, signal }: { text: string; live: boolean; signal: ExpandSignal }) {
   const [open, setOpen] = useState(false)
-  useEffect(() => { if (signal) setOpen(signal.open) }, [signal])
+  useEffect(() => {
+    if (signal) setOpen(signal.open)
+  }, [signal])
   const preview = text.replace(/\s+/g, ' ').trim()
   return (
     <Box>
-      <Box onClick={() => setOpen(v => !v)} sx={{
-        display: 'flex', alignItems: 'center', gap: 0.5, cursor: 'pointer', minWidth: 0, overflow: 'hidden',
-        color: 'text.secondary', '&:hover': { color: 'text.primary' },
-      }}>
+      <Box
+        onClick={() => setOpen((v) => !v)}
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.5,
+          cursor: 'pointer',
+          minWidth: 0,
+          overflow: 'hidden',
+          color: 'text.secondary',
+          '&:hover': { color: 'text.primary' },
+        }}
+      >
         <LightbulbOutlinedIcon sx={{ fontSize: 14, flexShrink: 0 }} />
-        <Typography variant="caption" fontWeight={650} sx={{ flexShrink: 0 }}>思考</Typography>
-        <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{preview}</Typography>
+        <Typography variant="caption" fontWeight={650} sx={{ flexShrink: 0 }}>
+          思考
+        </Typography>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{
+            flexGrow: 1,
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {preview}
+        </Typography>
         {live && <CircularProgress size={9} />}
-        <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>{fmtChars(text.length)}</Typography>
-        <ExpandMoreIcon sx={{ fontSize: 15, transition: 'transform .15s', transform: open ? 'rotate(180deg)' : 'none' }} />
+        <Typography variant="caption" color="text.disabled" sx={{ flexShrink: 0 }}>
+          {fmtChars(text.length)}
+        </Typography>
+        <ExpandMoreIcon
+          sx={{
+            fontSize: 15,
+            transition: 'transform .15s',
+            transform: open ? 'rotate(180deg)' : 'none',
+          }}
+        />
       </Box>
       <Collapse in={open} timeout="auto" unmountOnExit>
-        <Box component="pre" sx={{
-          m: 0, mt: 0.5, pl: 1.25, borderLeft: '1px dashed', borderColor: 'divider',
-          fontFamily: 'inherit', fontSize: 12.5, lineHeight: 1.7, color: 'text.secondary',
-          whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 320, overflowY: 'auto',
-        }}>{text}</Box>
+        <Box
+          component="pre"
+          sx={{
+            m: 0,
+            mt: 0.5,
+            pl: 1.25,
+            borderLeft: '1px dashed',
+            borderColor: 'divider',
+            fontFamily: 'inherit',
+            fontSize: 12.5,
+            lineHeight: 1.7,
+            color: 'text.secondary',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+            maxHeight: 320,
+            overflowY: 'auto',
+          }}
+        >
+          {text}
+        </Box>
       </Collapse>
     </Box>
   )
@@ -958,9 +2437,13 @@ function RunThought({ text, live, signal }: { text: string; live: boolean; signa
 function RunOutputBlock({ text, live }: { text: string; live: boolean }) {
   return (
     <Box>
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, color: 'text.secondary', mb: 0.5 }}>
+      <Box
+        sx={{ display: 'flex', alignItems: 'center', gap: 0.5, color: 'text.secondary', mb: 0.5 }}
+      >
         <SmartToyIcon sx={{ fontSize: 13 }} />
-        <Typography variant="caption" fontWeight={650}>智能体输出</Typography>
+        <Typography variant="caption" fontWeight={650}>
+          智能体输出
+        </Typography>
         {live && <CircularProgress size={9} />}
       </Box>
       <Paper elevation={0} sx={{ p: 1.5, bgcolor: 'action.hover', borderRadius: 1.5 }}>
@@ -973,10 +2456,25 @@ function RunOutputBlock({ text, live }: { text: string; live: boolean }) {
 function RunPlanCard({ entries }: { entries: any[] }) {
   if (entries.length === 0) return null
   return (
-    <Paper elevation={0} sx={{ p: 1.25, bgcolor: 'background.paper', border: '1px solid', borderColor: 'divider', borderRadius: 1.25 }}>
+    <Paper
+      elevation={0}
+      sx={{
+        p: 1.25,
+        bgcolor: 'background.paper',
+        border: '1px solid',
+        borderColor: 'divider',
+        borderRadius: 1.25,
+      }}
+    >
       {entries.map((e: any, j: number) => (
         <Box key={j} sx={{ display: 'flex', alignItems: 'center', gap: 0.75, py: 0.2 }}>
-          {e.status === 'completed' ? <CheckCircleIcon sx={{ fontSize: 15, color: 'success.main' }} /> : e.status === 'in_progress' ? <AutorenewIcon sx={{ fontSize: 15, color: 'primary.main' }} /> : <RadioButtonUncheckedIcon sx={{ fontSize: 15, color: 'text.disabled' }} />}
+          {e.status === 'completed' ? (
+            <CheckCircleIcon sx={{ fontSize: 15, color: 'success.main' }} />
+          ) : e.status === 'in_progress' ? (
+            <AutorenewIcon sx={{ fontSize: 15, color: 'primary.main' }} />
+          ) : (
+            <RadioButtonUncheckedIcon sx={{ fontSize: 15, color: 'text.disabled' }} />
+          )}
           <Typography variant="body2">{e.content}</Typography>
         </Box>
       ))}
@@ -1008,51 +2506,154 @@ function useStageStatus(runs: Run[]) {
 }
 
 /** 任务详情内嵌的工作流状态面板。 */
-function WorkflowStatusPanel({ workflow, runs, projects, agents, taskStatus, onDetail }: {
-  workflow: Workflow; runs: Run[]; projects: Project[]; agents: Agent[]; taskStatus: string; onDetail: () => void
+function WorkflowStatusPanel({
+  workflow,
+  runs,
+  projects,
+  agents,
+  taskStatus,
+  onDetail,
+}: {
+  workflow: Workflow
+  runs: Run[]
+  projects: Project[]
+  agents: Agent[]
+  taskStatus: string
+  onDetail: () => void
 }) {
   const [open, setOpen] = useState(taskStatus === 'in_progress' || taskStatus === 'blocked')
-  const stages = useMemo(() => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, [])), [workflow.stages])
+  const stages = useMemo(
+    () => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, [])),
+    [workflow.stages],
+  )
   const { statusOf, metaOf } = useStageStatus(runs)
-  const done = stages.filter(s => ['succeeded', 'skipped'].includes(statusOf(s.key))).length
-  const failed = stages.some(s => ['failed', 'cancelled'].includes(statusOf(s.key)))
-  const running = stages.some(s => statusOf(s.key) === 'running')
+  const done = stages.filter((s) => ['succeeded', 'skipped'].includes(statusOf(s.key))).length
+  const failed = stages.some((s) => ['failed', 'cancelled'].includes(statusOf(s.key)))
+  const running = stages.some((s) => statusOf(s.key) === 'running')
   const allDone = stages.length > 0 && done === stages.length
   const pct = stages.length ? Math.round((done / stages.length) * 100) : 0
-  const summary = failed ? '存在失败节点' : running ? '正在执行' : allDone ? '全部完成' : taskStatus === 'in_progress' ? '等待节点就绪' : '未开始'
-  const barColor: 'error' | 'success' | 'primary' = failed ? 'error' : allDone ? 'success' : 'primary'
-  const contentBottom = Math.max(0, ...stages.map(s => (s.y ?? 0) + NODE_H_STATUS))
+  const summary = failed
+    ? '存在失败节点'
+    : running
+      ? '正在执行'
+      : allDone
+        ? '全部完成'
+        : taskStatus === 'in_progress'
+          ? '等待节点就绪'
+          : '未开始'
+  const barColor: 'error' | 'success' | 'primary' = failed
+    ? 'error'
+    : allDone
+      ? 'success'
+      : 'primary'
+  const contentBottom = Math.max(0, ...stages.map((s) => (s.y ?? 0) + NODE_H_STATUS))
   const canvasHeight = Math.min(440, Math.max(260, contentBottom + 80))
   return (
-    <Paper elevation={0} sx={{ mb: 3, border: '1px solid', borderColor: 'divider', borderRadius: 1.5, overflow: 'hidden', bgcolor: 'background.default' }}>
-      <Box sx={{ px: 2, py: 1.5, display: 'flex', alignItems: 'center', gap: 1.25, flexWrap: 'wrap', bgcolor: 'background.paper' }}>
-        <Box sx={{ width: 30, height: 30, borderRadius: 1, display: 'grid', placeItems: 'center', bgcolor: 'action.selected', color: 'primary.main' }}>
+    <Paper
+      elevation={0}
+      sx={{
+        mb: 3,
+        border: '1px solid',
+        borderColor: 'divider',
+        borderRadius: 1.5,
+        overflow: 'hidden',
+        bgcolor: 'background.default',
+      }}
+    >
+      <Box
+        sx={{
+          px: 2,
+          py: 1.5,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 1.25,
+          flexWrap: 'wrap',
+          bgcolor: 'background.paper',
+        }}
+      >
+        <Box
+          sx={{
+            width: 30,
+            height: 30,
+            borderRadius: 1,
+            display: 'grid',
+            placeItems: 'center',
+            bgcolor: 'action.selected',
+            color: 'primary.main',
+          }}
+        >
           <AccountTreeIcon sx={{ fontSize: 17 }} />
         </Box>
         <Box sx={{ flexGrow: 1, minWidth: 140 }}>
-          <Typography variant="subtitle2" noWrap>{workflow.name}</Typography>
-          <Typography variant="caption" color="text.secondary">工作流 · {done}/{stages.length} 节点完成</Typography>
+          <Typography variant="subtitle2" noWrap>
+            {workflow.name}
+          </Typography>
+          <Typography variant="caption" color="text.secondary">
+            工作流 · {done}/{stages.length} 节点完成
+          </Typography>
         </Box>
-        <Chip size="small" label={summary} color={failed ? 'error' : allDone ? 'success' : running ? 'primary' : 'default'} sx={{ height: 23, flexShrink: 0 }} />
-        <Button size="small" onClick={onDetail} sx={{ flexShrink: 0 }}>查看流程</Button>
-        <IconButton size="small" onClick={() => setOpen(v => !v)} aria-label={open ? '收起工作流状态' : '展开工作流状态'} sx={{ flexShrink: 0 }}>
+        <Chip
+          size="small"
+          label={summary}
+          color={failed ? 'error' : allDone ? 'success' : running ? 'primary' : 'default'}
+          sx={{ height: 23, flexShrink: 0 }}
+        />
+        <Button size="small" onClick={onDetail} sx={{ flexShrink: 0 }}>
+          查看流程
+        </Button>
+        <IconButton
+          size="small"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={open ? '收起工作流状态' : '展开工作流状态'}
+          sx={{ flexShrink: 0 }}
+        >
           {open ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
         </IconButton>
       </Box>
       <LinearProgress variant="determinate" value={pct} color={barColor} sx={{ height: 4 }} />
       {open && (
         <>
-          <Box sx={{ display: 'flex', gap: 2, px: 2, py: 1, flexWrap: 'wrap', borderBottom: '1px solid', borderColor: 'divider', bgcolor: 'background.paper' }}>
-            {([['succeeded', '已完成', 'success.main'], ['running', '执行中', 'primary.main'], ['pending', '待执行', 'text.disabled'], ['failed', '失败', 'error.main'], ['skipped', '已跳过', 'text.secondary']] as const).map(([k, label, color]) => (
+          <Box
+            sx={{
+              display: 'flex',
+              gap: 2,
+              px: 2,
+              py: 1,
+              flexWrap: 'wrap',
+              borderBottom: '1px solid',
+              borderColor: 'divider',
+              bgcolor: 'background.paper',
+            }}
+          >
+            {(
+              [
+                ['succeeded', '已完成', 'success.main'],
+                ['running', '执行中', 'primary.main'],
+                ['pending', '待执行', 'text.disabled'],
+                ['failed', '失败', 'error.main'],
+                ['skipped', '已跳过', 'text.secondary'],
+              ] as const
+            ).map(([k, label, color]) => (
               <Box key={k} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
                 <Box sx={{ width: 6, height: 6, borderRadius: '50%', bgcolor: color }} />
-                <Typography variant="caption" color="text.secondary">{label}</Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {label}
+                </Typography>
               </Box>
             ))}
           </Box>
           <Box sx={{ height: canvasHeight }}>
-            <WorkflowCanvas readonly stages={stages} agents={agents} projects={projects} selected={null}
-              onChange={() => {}} onSelect={() => {}} statusOf={statusOf} metaOf={metaOf} />
+            <WorkflowCanvas
+              readonly
+              stages={stages}
+              agents={agents}
+              projects={projects}
+              selected={null}
+              onChange={() => {}}
+              onSelect={() => {}}
+              statusOf={statusOf}
+              metaOf={metaOf}
+            />
           </Box>
         </>
       )}
@@ -1063,13 +2664,29 @@ function WorkflowStatusPanel({ workflow, runs, projects, agents, taskStatus, onD
 function MetaRow({ k, v }: { k: string; v: React.ReactNode }) {
   return (
     <Box sx={{ display: 'flex', gap: 1.5, alignItems: 'flex-start' }}>
-      <Typography variant="caption" color="text.secondary" sx={{ width: 64, flexShrink: 0, pt: 0.25 }}>{k}</Typography>
-      <Box sx={{ minWidth: 0, wordBreak: 'break-word', flexGrow: 1 }}>{typeof v === 'string' ? <Typography variant="body2">{v}</Typography> : v}</Box>
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        sx={{ width: 64, flexShrink: 0, pt: 0.25 }}
+      >
+        {k}
+      </Typography>
+      <Box sx={{ minWidth: 0, wordBreak: 'break-word', flexGrow: 1 }}>
+        {typeof v === 'string' ? <Typography variant="body2">{v}</Typography> : v}
+      </Box>
     </Box>
   )
 }
 
-function DeliveryRow({ d, projectName, onSaved }: { d: Delivery; projectName: string; onSaved: () => void }) {
+function DeliveryRow({
+  d,
+  projectName,
+  onSaved,
+}: {
+  d: Delivery
+  projectName: string
+  onSaved: () => void
+}) {
   const toast = useToast()
   const [url, setUrl] = useState(d.prUrl || '')
   const [busy, setBusy] = useState(false)
@@ -1078,43 +2695,129 @@ function DeliveryRow({ d, projectName, onSaved }: { d: Delivery; projectName: st
     setBusy(true)
     try {
       await post(`/tasks/${d.taskId}/deliveries`, { deliveryId: d.id, prUrl: url.trim() })
-      toast('PR/MR 链接已保存', 'success'); onSaved()
-    } catch (e: any) { toast(e.message, 'error') } finally { setBusy(false) }
+      toast('PR/MR 链接已保存', 'success')
+      onSaved()
+    } catch (e: any) {
+      toast(e.message, 'error')
+    } finally {
+      setBusy(false)
+    }
   }
   return (
-    <Box sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1.25, bgcolor: 'background.default' }}>
+    <Box
+      sx={{
+        p: 1.25,
+        border: '1px solid',
+        borderColor: 'divider',
+        borderRadius: 1.25,
+        bgcolor: 'background.default',
+      }}
+    >
       <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mb: 0.75 }}>
-        {d.prState === 'merged'
-          ? <CheckCircleIcon sx={{ fontSize: 16, color: 'success.main', flexShrink: 0 }} />
-          : <LinkOutlinedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />}
-        <Typography variant="body2" fontWeight={650} sx={{ flexGrow: 1, minWidth: 0 }}>{projectName}</Typography>
-        <Chip size="small" variant={d.prState === 'merged' ? 'filled' : 'outlined'} label={deliveryStateLabel(d.prState)} color={d.prState === 'merged' ? 'success' : 'default'} sx={{ height: 21, fontSize: 10.5 }} />
+        {d.prState === 'merged' ? (
+          <CheckCircleIcon sx={{ fontSize: 16, color: 'success.main', flexShrink: 0 }} />
+        ) : (
+          <LinkOutlinedIcon sx={{ fontSize: 16, color: 'text.secondary', flexShrink: 0 }} />
+        )}
+        <Typography variant="body2" fontWeight={650} sx={{ flexGrow: 1, minWidth: 0 }}>
+          {projectName}
+        </Typography>
+        <Chip
+          size="small"
+          variant={d.prState === 'merged' ? 'filled' : 'outlined'}
+          label={deliveryStateLabel(d.prState)}
+          color={d.prState === 'merged' ? 'success' : 'default'}
+          sx={{ height: 21, fontSize: 10.5 }}
+        />
       </Box>
-      <Typography variant="caption" color="text.secondary" display="block" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+      <Typography
+        variant="caption"
+        color="text.secondary"
+        display="block"
+        sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+      >
         {d.nodeKey} · <code>{d.branch || '—'}</code>
       </Typography>
       {d.prState !== 'merged' && (
         <Box sx={{ display: 'flex', gap: 0.75, mt: 1 }}>
-          <TextField size="small" fullWidth placeholder="粘贴 PR/MR 链接" value={url} onChange={e => setUrl(e.target.value)} />
-          <Button size="small" variant="outlined" disabled={busy || !url.trim()} onClick={() => void save()}>保存</Button>
+          <TextField
+            size="small"
+            fullWidth
+            placeholder="粘贴 PR/MR 链接"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={busy || !url.trim()}
+            onClick={() => void save()}
+          >
+            保存
+          </Button>
         </Box>
       )}
-      {d.prUrl && <Link href={d.prUrl} target="_blank" rel="noreferrer" variant="body2" sx={{ mt: 0.75, display: 'inline-flex', alignItems: 'center', gap: 0.25 }}>打开 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} /></Link>}
-      {d.prState === 'merged' && d.mergeCommit && <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>合并提交 <code>{d.mergeCommit.slice(0, 10)}</code></Typography>}
+      {d.prUrl && (
+        <Link
+          href={d.prUrl}
+          target="_blank"
+          rel="noreferrer"
+          variant="body2"
+          sx={{ mt: 0.75, display: 'inline-flex', alignItems: 'center', gap: 0.25 }}
+        >
+          打开 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} />
+        </Link>
+      )}
+      {d.prState === 'merged' && d.mergeCommit && (
+        <Typography variant="caption" color="text.secondary" display="block" sx={{ mt: 0.5 }}>
+          合并提交 <code>{d.mergeCommit.slice(0, 10)}</code>
+        </Typography>
+      )}
     </Box>
   )
 }
 
-function WorkflowFlowPanel({ workflow, runs, projects, agents, taskStatus, workflowInputs, isAdmin, onRewind, onSkip }: {
-  workflow: Workflow; runs: Run[]; projects: Project[]; agents: Agent[]; taskStatus: string; workflowInputs: string; isAdmin: boolean
-  onRewind: (key: string) => void; onSkip: (key: string) => void
+function WorkflowFlowPanel({
+  workflow,
+  runs,
+  projects,
+  agents,
+  taskStatus,
+  workflowInputs,
+  isAdmin,
+  onRewind,
+  onSkip,
+}: {
+  workflow: Workflow
+  runs: Run[]
+  projects: Project[]
+  agents: Agent[]
+  taskStatus: string
+  workflowInputs: string
+  isAdmin: boolean
+  onRewind: (key: string) => void
+  onSkip: (key: string) => void
 }) {
-  const stages = useMemo(() => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, [])), [workflow.stages])
-  const inputs = useMemo(() => parseJson<Record<string, string>>(workflowInputs, {}), [workflowInputs])
+  const stages = useMemo(
+    () => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, [])),
+    [workflow.stages],
+  )
+  const inputs = useMemo(
+    () => parseJson<Record<string, string>>(workflowInputs, {}),
+    [workflowInputs],
+  )
   const { latest, statusOf, metaOf } = useStageStatus(runs)
   const levelOf = (s: WorkflowStage, depth = 0): number => {
     if (depth > 20 || s.dependsOn.length === 0) return 0
-    return 1 + Math.max(...s.dependsOn.map(k => { const d = stages.find(x => x.key === k); return d ? levelOf(d, depth + 1) : 0 }))
+    return (
+      1 +
+      Math.max(
+        ...s.dependsOn.map((k) => {
+          const d = stages.find((x) => x.key === k)
+          return d ? levelOf(d, depth + 1) : 0
+        }),
+      )
+    )
   }
   const levels = new Map<number, WorkflowStage[]>()
   for (const s of stages) {
@@ -1125,7 +2828,9 @@ function WorkflowFlowPanel({ workflow, runs, projects, agents, taskStatus, workf
     <Box sx={{ p: { xs: 2, md: 3 } }}>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 1 }}>
         <AccountTreeIcon sx={{ fontSize: 18, color: 'primary.main' }} />
-        <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>{workflow.name}</Typography>
+        <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+          {workflow.name}
+        </Typography>
       </Box>
       <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 1.5 }}>
         节点依赖满足即自动执行；绿色为已完成，紫色为执行中，红色为失败。
@@ -1137,47 +2842,111 @@ function WorkflowFlowPanel({ workflow, runs, projects, agents, taskStatus, workf
           ))}
         </Box>
       )}
-      <Box sx={{ height: 320, mb: 2.5, border: '1px solid', borderColor: 'divider', borderRadius: 1.25, overflow: 'hidden' }}>
-        <WorkflowCanvas readonly stages={stages} agents={agents} projects={projects} selected={null}
-          onChange={() => {}} onSelect={() => {}} statusOf={statusOf} metaOf={metaOf} />
+      <Box
+        sx={{
+          height: 320,
+          mb: 2.5,
+          border: '1px solid',
+          borderColor: 'divider',
+          borderRadius: 1.25,
+          overflow: 'hidden',
+        }}
+      >
+        <WorkflowCanvas
+          readonly
+          stages={stages}
+          agents={agents}
+          projects={projects}
+          selected={null}
+          onChange={() => {}}
+          onSelect={() => {}}
+          statusOf={statusOf}
+          metaOf={metaOf}
+        />
       </Box>
       <Box sx={{ display: 'grid', gap: 2 }}>
-        {[...levels.keys()].sort((a, b) => a - b).map(lv => (
-          <Box key={lv}>
-            <Typography variant="caption" color="text.secondary" sx={{ mb: 0.75, display: 'block' }}>第 {lv + 1} 层</Typography>
-            <Box sx={{ display: 'grid', gap: 1.25, gridTemplateColumns: { xs: '1fr', md: 'repeat(auto-fill, minmax(240px, 1fr))' } }}>
-              {levels.get(lv)!.map(s => {
-                const st = statusOf(s.key)
-                const r = latest.get(s.key)
-                return (
-                  <Paper key={s.key} elevation={0} sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1.25 }}>
-                    <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mb: 0.75 }}>
-                      <Typography variant="body2" fontWeight={650} sx={{ flexGrow: 1 }}>{s.name || s.key}</Typography>
-                      <Chip size="small" color={STAGE_COLOR[st] as any} label={STAGE_LABEL[st] || st} variant={st === 'pending' ? 'outlined' : 'filled'} />
-                    </Box>
-                    <Typography variant="caption" color="text.secondary" display="block">
-                      项目：{projects.find(p => p.id === s.projectId)?.name || '继承主项目'} · 智能体：{agents.find(a => a.id === s.agentId)?.name || s.agentId.slice(0, 8)}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary" display="block">
-                      {s.dependsOn.length ? `依赖：${s.dependsOn.join(', ')}` : '入口节点'}{s.when ? ` · 条件：${s.when}` : ''} · 重试上限 {s.maxRetries ?? 2}
-                    </Typography>
-                    {r && <Typography variant="caption" color="text.secondary" display="block">
-                      {r.turnCount} 轮{r.retryCount > 0 ? ` · 重试 #${r.retryCount}` : ''}{r.headSha ? ` · ${r.headSha.slice(0, 8)}` : ''}
-                    </Typography>}
-                    <Box sx={{ display: 'flex', gap: 1 }}>
-                      {isAdmin && (taskStatus === 'blocked' || taskStatus === 'review' || taskStatus === 'done') && (
-                        <Button size="small" sx={{ mt: 0.75 }} onClick={() => onRewind(s.key)}>从该节点返工</Button>
+        {[...levels.keys()]
+          .sort((a, b) => a - b)
+          .map((lv) => (
+            <Box key={lv}>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ mb: 0.75, display: 'block' }}
+              >
+                第 {lv + 1} 层
+              </Typography>
+              <Box
+                sx={{
+                  display: 'grid',
+                  gap: 1.25,
+                  gridTemplateColumns: { xs: '1fr', md: 'repeat(auto-fill, minmax(240px, 1fr))' },
+                }}
+              >
+                {levels.get(lv)!.map((s) => {
+                  const st = statusOf(s.key)
+                  const r = latest.get(s.key)
+                  return (
+                    <Paper
+                      key={s.key}
+                      elevation={0}
+                      sx={{
+                        p: 1.5,
+                        border: '1px solid',
+                        borderColor: 'divider',
+                        borderRadius: 1.25,
+                      }}
+                    >
+                      <Box sx={{ display: 'flex', gap: 0.75, alignItems: 'center', mb: 0.75 }}>
+                        <Typography variant="body2" fontWeight={650} sx={{ flexGrow: 1 }}>
+                          {s.name || s.key}
+                        </Typography>
+                        <Chip
+                          size="small"
+                          color={STAGE_COLOR[st] as any}
+                          label={STAGE_LABEL[st] || st}
+                          variant={st === 'pending' ? 'outlined' : 'filled'}
+                        />
+                      </Box>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        项目：{projects.find((p) => p.id === s.projectId)?.name || '继承主项目'} ·
+                        智能体：
+                        {agents.find((a) => a.id === s.agentId)?.name || s.agentId.slice(0, 8)}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        {s.dependsOn.length ? `依赖：${s.dependsOn.join(', ')}` : '入口节点'}
+                        {s.when ? ` · 条件：${s.when}` : ''} · 重试上限 {s.maxRetries ?? 2}
+                      </Typography>
+                      {r && (
+                        <Typography variant="caption" color="text.secondary" display="block">
+                          {r.turnCount} 轮{r.retryCount > 0 ? ` · 重试 #${r.retryCount}` : ''}
+                          {r.headSha ? ` · ${r.headSha.slice(0, 8)}` : ''}
+                        </Typography>
                       )}
-                      {isAdmin && taskStatus === 'in_progress' && st !== 'succeeded' && st !== 'skipped' && (
-                        <Button size="small" sx={{ mt: 0.75 }} onClick={() => onSkip(s.key)}>跳过</Button>
-                      )}
-                    </Box>
-                  </Paper>
-                )
-              })}
+                      <Box sx={{ display: 'flex', gap: 1 }}>
+                        {isAdmin &&
+                          (taskStatus === 'blocked' ||
+                            taskStatus === 'review' ||
+                            taskStatus === 'done') && (
+                            <Button size="small" sx={{ mt: 0.75 }} onClick={() => onRewind(s.key)}>
+                              从该节点返工
+                            </Button>
+                          )}
+                        {isAdmin &&
+                          taskStatus === 'in_progress' &&
+                          st !== 'succeeded' &&
+                          st !== 'skipped' && (
+                            <Button size="small" sx={{ mt: 0.75 }} onClick={() => onSkip(s.key)}>
+                              跳过
+                            </Button>
+                          )}
+                      </Box>
+                    </Paper>
+                  )
+                })}
+              </Box>
             </Box>
-          </Box>
-        ))}
+          ))}
       </Box>
     </Box>
   )

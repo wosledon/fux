@@ -183,16 +183,11 @@ async fn probe_models(
     let mut session = client.new_session_full(cwd, vec![]).await?;
     // 部分 agent 在 session/new 之后才用 config_option_update 下发完整配置项
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1200);
-    loop {
-        match tokio::time::timeout_at(deadline, updates.recv()).await {
-            Ok(Some(u)) => {
-                if u.pointer("/update/sessionUpdate").and_then(|v| v.as_str())
-                    == Some("config_option_update")
-                {
-                    crate::acp::merge_config_options(&mut session, &u);
-                }
-            }
-            _ => break,
+    while let Ok(Some(u)) = tokio::time::timeout_at(deadline, updates.recv()).await {
+        if u.pointer("/update/sessionUpdate").and_then(|v| v.as_str())
+            == Some("config_option_update")
+        {
+            crate::acp::merge_config_options(&mut session, &u);
         }
     }
     let catalog = crate::acp::session_catalog(&session);

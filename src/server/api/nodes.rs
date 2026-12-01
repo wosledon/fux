@@ -165,10 +165,10 @@ async fn pair(state: SharedState, body: web::Json<PairReq>) -> ApiResult<HttpRes
     if row.2.is_some() {
         return Err(ApiError::conflict("配对码已使用"));
     }
-    if let Some(exp) = row.1 {
-        if exp.as_str() < crate::now().as_str() {
-            return Err(ApiError::conflict("配对码已过期"));
-        }
+    if let Some(exp) = row.1
+        && exp.as_str() < crate::now().as_str()
+    {
+        return Err(ApiError::conflict("配对码已过期"));
     }
     let node_id = crate::new_id();
     let token = hex::encode(rand::random::<[u8; 24]>());

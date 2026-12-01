@@ -1,11 +1,11 @@
 //! SSE：任务时间线 / 工作看板变更；事件序号单调，支持 Last-Event-ID 续传。
+use crate::server::SharedState;
 use crate::server::api::claims_from_req;
 use crate::server::auth::require;
 use crate::server::domain;
 use crate::server::error::ApiResult;
 use crate::server::events;
-use crate::server::SharedState;
-use actix_web::{web, HttpRequest, HttpResponse};
+use actix_web::{HttpRequest, HttpResponse, web};
 use std::time::Duration;
 use tokio::sync::broadcast;
 
@@ -23,12 +23,19 @@ fn last_id(req: &HttpRequest) -> i64 {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.parse().ok())
         .or_else(|| {
-            req.query_string().split('&').find_map(|kv| kv.strip_prefix("after=")).and_then(|s| s.parse().ok())
+            req.query_string()
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("after="))
+                .and_then(|s| s.parse().ok())
         })
         .unwrap_or(0)
 }
 
-async fn task_events(state: SharedState, req: HttpRequest, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn task_events(
+    state: SharedState,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let claims = claims_from_req(&req, &state.jwt_secret)?;
     let task_id = path.into_inner();
     let task = domain::load_task(&state, &task_id).await?;
@@ -74,7 +81,11 @@ async fn task_events(state: SharedState, req: HttpRequest, path: web::Path<Strin
         .streaming(stream))
 }
 
-async fn workspace_events(state: SharedState, req: HttpRequest, path: web::Path<String>) -> ApiResult<HttpResponse> {
+async fn workspace_events(
+    state: SharedState,
+    req: HttpRequest,
+    path: web::Path<String>,
+) -> ApiResult<HttpResponse> {
     let claims = claims_from_req(&req, &state.jwt_secret)?;
     let ws_id = path.into_inner();
     require(&state.db, &ws_id, &claims.sub, "member").await?;

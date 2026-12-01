@@ -17,8 +17,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    if (!getToken()) { setLoading(false); return }
-    get<User>('/me').then(setUser).catch(() => setToken('')).finally(() => setLoading(false))
+    if (!getToken()) {
+      setLoading(false)
+      return
+    }
+    get<User>('/me')
+      .then(setUser)
+      .catch(() => setToken(''))
+      .finally(() => setLoading(false))
   }, [])
 
   const login = async (username: string, password: string) => {
@@ -27,11 +33,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(r.user)
   }
   const register = async (username: string, password: string, displayName?: string) => {
-    const r = await post<{ token: string; user: User }>('/auth/register', { username, password, displayName })
+    const r = await post<{ token: string; user: User }>('/auth/register', {
+      username,
+      password,
+      displayName,
+    })
     setToken(r.token)
     setUser(r.user)
   }
-  const logout = () => { setToken(''); setUser(null); location.href = '/login' }
+  const logout = () => {
+    setToken('')
+    setUser(null)
+    location.href = '/login'
+  }
 
   return <Ctx.Provider value={{ user, loading, login, register, logout }}>{children}</Ctx.Provider>
 }
