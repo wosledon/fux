@@ -467,6 +467,10 @@ async fn dispatch_inner(
             }
         }
     }
+    let copilot_prompt =
+        crate::server::copilot::prompt_block_for_project(state, project_pid.as_deref(), &cli.kind)
+            .await?;
+    content.push_str(&copilot_prompt);
     let branch = run
         .branch
         .clone()

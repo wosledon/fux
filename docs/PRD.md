@@ -258,6 +258,11 @@ stateDiagram-v2
 - SKILL：
   - 工作区 SKILL 库：导入（本地目录 / Git 仓库 / 上传 zip），以 SKILL.md 为入口，记录名称、描述、版本。
   - 按智能体授权启用；运行时写入会话工作目录（如 `.fux/skills/`）并在系统提示词中引用（所有智能体均为 ACP CLI，注入方式统一）。
+- GitHub Copilot `.github` 兼容：
+  - 项目页可从 git/local 项目导入 `.github/copilot-instructions.md`、`.github/instructions/**/*.instructions.md`、`.github/agents/**/*.agent.md` 与 `.github/skills/**/SKILL.md`。
+  - instructions 按项目持久化；非 Copilot CLI 运行任务、工作流节点与 AI 助理时注入提示词，Copilot CLI 保留原生 `.github` 读取以避免重复。
+  - agents 映射为 Fux 智能体（名称、模型、推理强度、系统提示词），支持同名覆盖；skills 导入工作区 SKILL 库并按智能体授权。
+  - 导入仅 admin 可执行，扫描与写入失败返回明确警告；当前不映射 Copilot `tools` 配置。
 - MCP：
   - 注册 MCP Server：传输方式 stdio / SSE / Streamable HTTP，命令或 URL、env / headers（密钥走引用）。
   - 健康检查与工具列表探测；按智能体授权 + **工具白名单**。
@@ -482,6 +487,7 @@ flowchart LR
 | 审批                  | `POST /approvals/{id}/decide`                                                                                                                                                                             |
 | 智能体 / 工作流 / CLI | `GET/POST /agents`，`GET/POST /workspaces/{id}/workflows`，`PATCH/DELETE /workflows/{id}`，`POST /workflows/{id}/run`，`GET/POST /cli-entries`，`POST /cli-entries/{id}/probe`，`POST /agents/{id}/pause` |
 | SKILL / MCP           | `GET/POST /skills`，`GET/POST /mcp-servers`，`POST /mcp-servers/{id}/probe`                                                                                                                               |
+| Copilot 配置导入      | `GET /workspaces/{id}/copilot/instructions`，`POST /workspaces/{id}/copilot/import`                                                                                                                       |
 | 节点                  | `GET /nodes`，`POST /nodes/pairing-codes`，`POST /nodes/{id}/approve`，`DELETE /nodes/{id}`                                                                                                               |
 | 助理                  | `POST /assistant/chat`（SSE 响应）                                                                                                                                                                        |
 | 事件流                | `GET /tasks/{id}/events`（SSE），`GET /workspaces/{id}/events`（SSE）                                                                                                                                     |

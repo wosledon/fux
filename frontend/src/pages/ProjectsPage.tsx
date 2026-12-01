@@ -18,10 +18,22 @@ import {
   TextField,
   MenuItem,
   Alert,
+  Checkbox,
+  CircularProgress,
+  FormControlLabel,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import NetworkCheckIcon from '@mui/icons-material/NetworkCheck'
-import { get, post, del, type Project } from '../api'
+import UploadFileIcon from '@mui/icons-material/UploadFile'
+import {
+  get,
+  post,
+  del,
+  type Project,
+  type CliEntry,
+  type CopilotInstruction,
+  type CopilotImportResult,
+} from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { DeleteButton } from '../ui'
 
@@ -33,6 +45,14 @@ export default function ProjectsPage() {
     queryKey: ['projects', wsId],
     queryFn: () => get<Project[]>(`/workspaces/${wsId}/projects`),
   })
+  const { data: clis = [] } = useQuery({
+    queryKey: ['clis', wsId],
+    queryFn: () => get<CliEntry[]>(`/cli-entries?workspaceId=${wsId}`),
+  })
+  const { data: instructions = [] } = useQuery({
+    queryKey: ['copilot-instructions', wsId],
+    queryFn: () => get<CopilotInstruction[]>(`/workspaces/${wsId}/copilot/instructions`),
+  })
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [kind, setKind] = useState<'git' | 'local'>('git')
@@ -41,6 +61,12 @@ export default function ProjectsPage() {
   const [defaultBranch, setDefaultBranch] = useState('main')
   const [err, setErr] = useState('')
   const [testMsg, setTestMsg] = useState<Record<string, string>>({})
+  const [importProject, setImportProject] = useState<Project | null>(null)
+  const [importCliId, setImportCliId] = useState('')
+  const [importOverwrite, setImportOverwrite] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importErr, setImportErr] = useState('')
+  const [importResult, setImportResult] = useState<CopilotImportResult | null>(null)
   const invalidate = () => qc.invalidateQueries({ queryKey: ['projects', wsId] })
 
   const create = async () => {
@@ -76,6 +102,39 @@ export default function ProjectsPage() {
         ? `连接正常${r.defaultBranch ? `（默认分支 ${r.defaultBranch}）` : ''}${r.isGitRepo === false ? '（非 git 目录，将用工作副本）' : ''}`
         : `失败：${r.message}`,
     }))
+  }
+  const openImport = (project: Project) => {
+    setImportProject(project)
+    setImportCliId(clis.find((cli) => cli.id === 'cli-copilot')?.id || clis[0]?.id || '')
+    setImportOverwrite(false)
+    setImportErr('')
+    setImportResult(null)
+  }
+  const closeImport = () => {
+    if (importBusy) return
+    setImportProject(null)
+    setImportResult(null)
+    setImportErr('')
+  }
+  const runImport = async () => {
+    if (!importProject) return
+    setImportBusy(true)
+    setImportErr('')
+    try {
+      const result = await post<CopilotImportResult>(`/workspaces/${wsId}/copilot/import`, {
+        projectId: importProject.id,
+        cliEntryId: importCliId || undefined,
+        overwrite: importOverwrite,
+      })
+      setImportResult(result)
+      qc.invalidateQueries({ queryKey: ['copilot-instructions', wsId] })
+      qc.invalidateQueries({ queryKey: ['skills', wsId] })
+      qc.invalidateQueries({ queryKey: ['agents', wsId] })
+    } catch (e: any) {
+      setImportErr(e.message)
+    } finally {
+      setImportBusy(false)
+    }
   }
 
   return (
@@ -146,9 +205,20 @@ export default function ProjectsPage() {
                 )}
               </TableCell>
               <TableCell align="right">
-                {isAdmin && (
-                  <DeleteButton title="删除项目" onDelete={() => del(`/projects/${p.id}`)} />
-                )}
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 0.5 }}>
+                  {isAdmin && (
+                    <Button
+                      size="small"
+                      startIcon={<UploadFileIcon />}
+                      onClick={() => openImport(p)}
+                    >
+                      Copilot
+                    </Button>
+                  )}
+                  {isAdmin && (
+                    <DeleteButton title="删除项目" onDelete={() => del(`/projects/${p.id}`)} />
+                  )}
+                </Box>
               </TableCell>
             </TableRow>
           ))}
@@ -161,6 +231,34 @@ export default function ProjectsPage() {
           )}
         </TableBody>
       </Table>
+
+      {instructions.length > 0 && (
+        <Box sx={{ mt: 3, p: 2, border: '1px solid', borderColor: 'divider', borderRadius: 2 }}>
+          <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1 }}>
+            已导入 Copilot 指令（{instructions.length}）
+          </Typography>
+          <Box sx={{ display: 'grid', gap: 0.75, maxHeight: 240, overflowY: 'auto' }}>
+            {instructions.map((item) => (
+              <Box key={item.id} sx={{ display: 'flex', gap: 1, alignItems: 'baseline' }}>
+                <Typography variant="body2" fontWeight={600}>
+                  {projects.find((project) => project.id === item.projectId)?.name ||
+                    item.projectId}
+                  {' / '}
+                  {item.name}
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ wordBreak: 'break-all' }}
+                >
+                  {item.sourcePath}
+                  {item.applyTo ? ` · ${item.applyTo}` : ''}
+                </Typography>
+              </Box>
+            ))}
+          </Box>
+        </Box>
+      )}
 
       <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs">
         <DialogTitle>添加项目</DialogTitle>
@@ -206,6 +304,82 @@ export default function ProjectsPage() {
           >
             添加
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={!!importProject} onClose={closeImport} fullWidth maxWidth="sm">
+        <DialogTitle>
+          导入 Copilot .github 配置{importProject ? ` · ${importProject.name}` : ''}
+        </DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, pt: '12px !important' }}>
+          {!importResult ? (
+            <>
+              <Typography variant="body2" color="text.secondary">
+                扫描项目中的 copilot-instructions.md、instructions、agents 与 skills。指令会注入到非
+                Copilot CLI 的任务提示词；Copilot CLI 继续使用原生 .github 读取。
+              </Typography>
+              <TextField
+                select
+                label="导入智能体使用的 CLI"
+                value={importCliId}
+                onChange={(event) => setImportCliId(event.target.value)}
+              >
+                {clis.map((cli) => (
+                  <MenuItem key={cli.id} value={cli.id}>
+                    {cli.name}
+                  </MenuItem>
+                ))}
+              </TextField>
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={importOverwrite}
+                    onChange={(event) => setImportOverwrite(event.target.checked)}
+                  />
+                }
+                label="覆盖同名智能体的提示词、模型与推理强度"
+              />
+              {importErr && <Alert severity="error">{importErr}</Alert>}
+            </>
+          ) : (
+            <>
+              <Alert severity="success">Copilot 配置导入完成</Alert>
+              <Typography variant="body2">
+                指令 {importResult.instructions} 条 · SKILL {importResult.skills} 个 · 智能体{' '}
+                {importResult.agents} 个
+              </Typography>
+              {importResult.warnings.length > 0 && (
+                <Alert severity="warning">
+                  <Box component="ul" sx={{ m: 0, pl: 2 }}>
+                    {importResult.warnings.map((warning, index) => (
+                      <li key={index}>{warning}</li>
+                    ))}
+                  </Box>
+                </Alert>
+              )}
+            </>
+          )}
+        </DialogContent>
+        <DialogActions>
+          {!importResult ? (
+            <>
+              <Button onClick={closeImport} disabled={importBusy}>
+                取消
+              </Button>
+              <Button
+                variant="contained"
+                onClick={runImport}
+                disabled={importBusy || !importProject}
+                startIcon={importBusy ? <CircularProgress size={16} color="inherit" /> : undefined}
+              >
+                开始导入
+              </Button>
+            </>
+          ) : (
+            <Button variant="contained" onClick={closeImport}>
+              完成
+            </Button>
+          )}
         </DialogActions>
       </Dialog>
     </Box>

@@ -1,6 +1,7 @@
 //! Fux 控制面：Actix-web + SQLx(SQLite)。
 pub mod api;
 pub mod auth;
+pub mod copilot;
 pub mod db;
 pub mod domain;
 pub mod error;

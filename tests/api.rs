@@ -1902,3 +1902,193 @@ async fn concurrent_transitions_respect_expected_version() {
         "同一版本只能成功一次: a={a:?}, b={b:?}"
     );
 }
+
+#[actix_web::test]
+async fn copilot_github_config_import_and_runtime_injection() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "copilot-import").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let repo = ctx._dir.path().join("copilot-repo");
+    std::fs::create_dir_all(repo.join(".github/instructions")).unwrap();
+    std::fs::create_dir_all(repo.join(".github/agents")).unwrap();
+    std::fs::create_dir_all(repo.join(".github/skills/testing")).unwrap();
+    std::fs::write(
+        repo.join(".github/copilot-instructions.md"),
+        "# 仓库总则\n所有代码必须包含测试。\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".github/instructions/frontend.instructions.md"),
+        "---\napplyTo: \"frontend/**\"\n---\n前端使用 TypeScript。\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".github/agents/reviewer.agent.md"),
+        "---\nname: reviewer\ndescription: 代码评审\nmodel: mock-fast\nreasoningEffort: high\ntools: [\"read\"]\n---\n你是严格的代码评审专家。\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join(".github/skills/testing/SKILL.md"),
+        "---\nname: testing\ndescription: 测试技能\n---\n先运行最小回归测试。\n",
+    )
+    .unwrap();
+
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/projects"))
+                .set_json(json!({
+                    "name": "Copilot 项目",
+                    "kind": "local",
+                    "localPath": repo.to_string_lossy()
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let pid = project["id"].as_str().unwrap().to_string();
+    let (s, summary) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/copilot/import"))
+                .set_json(json!({ "projectId": pid, "cliEntryId": "cli-copilot" })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{summary}");
+    assert_eq!(summary["instructions"], 2);
+    assert_eq!(summary["skills"], 1);
+    assert_eq!(summary["agents"], 1);
+    assert!(
+        summary["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| { w.as_str().unwrap_or_default().contains("tools") })
+    );
+
+    let (s, list) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/workspaces/{ws}/copilot/instructions")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{list}");
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert!(list.as_array().unwrap().iter().any(|item| {
+        item["sourcePath"] == ".github/instructions/frontend.instructions.md"
+            && item["applyTo"] == "frontend/**"
+    }));
+
+    let prompt = fux::server::copilot::prompt_block_for_project(&ctx.state, Some(&pid), "mock")
+        .await
+        .unwrap();
+    assert!(prompt.contains("仓库总则"));
+    assert!(prompt.contains("前端使用 TypeScript"));
+    let native = fux::server::copilot::prompt_block_for_project(&ctx.state, Some(&pid), "copilot")
+        .await
+        .unwrap();
+    assert!(
+        native.is_empty(),
+        "Copilot CLI 应自行读取 .github，避免重复注入"
+    );
+
+    let skill_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM skills WHERE workspace_id = ? AND source LIKE ?")
+            .bind(&ws)
+            .bind(format!("copilot:{pid}:%"))
+            .fetch_one(&ctx.state.db)
+            .await
+            .unwrap();
+    assert_eq!(skill_count, 1);
+    let agent_prompt: String = sqlx::query_scalar(
+        "SELECT system_prompt FROM agents WHERE workspace_id = ? AND name = 'reviewer'",
+    )
+    .bind(&ws)
+    .fetch_one(&ctx.state.db)
+    .await
+    .unwrap();
+    assert!(agent_prompt.contains("严格的代码评审专家"));
+
+    let outsider = register(&app, "copilot-outsider").await;
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/copilot/import"))
+                .set_json(json!({ "projectId": pid })),
+            &outsider,
+        ),
+    )
+    .await;
+    assert_eq!(s, 403, "非管理员不可导入 Copilot 配置");
+
+    std::fs::write(
+        repo.join(".github/agents/reviewer.agent.md"),
+        "---\nname: reviewer\nmodel: mock-fast\n---\n更新后的评审提示词。\n",
+    )
+    .unwrap();
+    let (s, skipped) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/copilot/import"))
+                .set_json(
+                    json!({ "projectId": pid, "cliEntryId": "cli-copilot", "overwrite": false }),
+                ),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{skipped}");
+    assert!(
+        skipped["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| { w.as_str().unwrap_or_default().contains("未覆盖") })
+    );
+    let (s, updated) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/copilot/import"))
+                .set_json(
+                    json!({ "projectId": pid, "cliEntryId": "cli-copilot", "overwrite": true }),
+                ),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{updated}");
+    let agent_prompt: String = sqlx::query_scalar(
+        "SELECT system_prompt FROM agents WHERE workspace_id = ? AND name = 'reviewer'",
+    )
+    .bind(&ws)
+    .fetch_one(&ctx.state.db)
+    .await
+    .unwrap();
+    assert!(agent_prompt.contains("更新后的评审提示词"));
+
+    std::fs::remove_file(repo.join(".github/instructions/frontend.instructions.md")).unwrap();
+    let (s, synced) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/copilot/import"))
+                .set_json(
+                    json!({ "projectId": pid, "cliEntryId": "cli-copilot", "overwrite": true }),
+                ),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{synced}");
+    assert_eq!(synced["instructions"], 1, "重新导入应清理已删除的指令文件");
+}

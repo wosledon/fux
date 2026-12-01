@@ -5,6 +5,7 @@ pub mod assistant;
 pub mod auth;
 pub mod boards;
 pub mod cli_entries;
+pub mod copilot;
 pub mod mcp;
 pub mod nodes;
 pub mod notifications;
@@ -21,6 +22,7 @@ pub fn routes(cfg: &mut actix_web::web::ServiceConfig) {
         .configure(workspaces::routes)
         .configure(projects::routes)
         .configure(boards::routes)
+        .configure(copilot::routes)
         .configure(task_types::routes)
         .configure(tasks::routes)
         .configure(agents::routes)

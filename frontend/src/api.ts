@@ -62,6 +62,23 @@ export interface Project {
   localPath?: string
   defaultBranch: string
 }
+export interface CopilotInstruction {
+  id: string
+  workspaceId: string
+  projectId: string
+  name: string
+  sourcePath: string
+  applyTo?: string
+  content: string
+  createdAt: string
+  updatedAt: string
+}
+export interface CopilotImportResult {
+  instructions: number
+  skills: number
+  agents: number
+  warnings: string[]
+}
 export interface Board {
   id: string
   workspaceId: string

@@ -777,6 +777,9 @@ async fn chat(
     } else {
         format!("{}\n\n{prompt}", agent.system_prompt)
     };
+    let copilot_prompt =
+        crate::server::copilot::prompt_block_for_assistant(&state, &ws_id, &cli.kind).await?;
+    let full_prompt = format!("{full_prompt}{copilot_prompt}");
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let _ = tx.send(format!(

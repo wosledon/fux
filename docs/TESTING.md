@@ -2,7 +2,7 @@
 
 本文只写「怎么跑、怎么加」；功能需求见 [PRD.md](PRD.md)，命令速查见 [AGENTS.md](../AGENTS.md)。
 
-## 现有测试（共 39 个：21 单元 + 18 集成）
+## 现有测试（共 40 个：21 单元 + 19 集成）
 
 | 位置                       | 名称                                             | 覆盖                                                                                 |
 | -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -17,6 +17,7 @@
 | `tests/api.rs`             | `task_references_must_belong_to_the_same_workspace` | 项目、智能体、类型、泳道跨工作区引用拒绝                                           |
 | `tests/api.rs`             | `unblocking_normal_task_returns_to_ready_instead_of_stuck_in_progress` | 普通任务解除阻塞后重新排队，不进入无 Run 的进行中状态              |
 | `tests/api.rs`             | `concurrent_transitions_respect_expected_version` | 并发状态转移同一版本只能成功一次                                                   |
+| `tests/api.rs`             | `copilot_github_config_import_and_runtime_injection` | Copilot instructions/agents/skills 导入、RBAC、覆盖策略与运行时指令注入             |
 | `src/server/domain.rs`     | `transition_table` / `user_permissions`          | T1–T11 合法性与用户子集                                                             |
 | `src/server/workflow.rs`   | `validate_dag` / `readiness_and_sinks`            | DAG 校验、就绪判定、汇点与下游集                                                   |
 | `src/server/workflow.rs`   | `condition_*`                                     | 条件分支真实结果门控、cases 边环检测与返工下游                                     |
