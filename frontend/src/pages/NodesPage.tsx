@@ -26,6 +26,7 @@ import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import ComputerIcon from '@mui/icons-material/Computer'
 import DnsIcon from '@mui/icons-material/Dns'
+import DownloadIcon from '@mui/icons-material/Download'
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline'
 import { get, post, del, parseJson, type NodeInfo } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
@@ -33,6 +34,12 @@ import { DeleteButton, EmptyState, PageHeader, useToast } from '../ui'
 import { MONO_FONT } from '../theme'
 
 type Pairing = { code: string; joinCommand: string }
+
+const RUNTIME_RELEASES_URL = 'https://github.com/wosledon/fux/releases/latest'
+const RUNTIME_INSTALL_WINDOWS =
+  'irm https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.ps1 | iex'
+const RUNTIME_INSTALL_UNIX =
+  'curl -fsSL https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.sh | bash'
 
 export default function NodesPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -176,6 +183,83 @@ export default function NodesPage() {
         单控制面 + 轻量 runtime，非集群。远程节点通过出站 WebSocket 接入，无需 SSH
         或入站端口；页面每 8 秒自动更新。
       </Alert>
+
+      <Paper
+        sx={{
+          p: 2.5,
+          mb: 2.5,
+          border: '1px solid',
+          borderColor: 'divider',
+          borderRadius: 1,
+        }}
+      >
+        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 2, flexWrap: 'wrap' }}>
+          <Box sx={{ flexGrow: 1, minWidth: 240 }}>
+            <Typography variant="subtitle1" fontWeight={650}>
+              安装 fux-runtime
+            </Typography>
+            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+              远程执行节点是独立二进制。可用一行命令安装最新发布版，也可从 GitHub Releases
+              手动下载；安装脚本会校验 SHA256。
+            </Typography>
+          </Box>
+          <Button
+            component="a"
+            href={RUNTIME_RELEASES_URL}
+            target="_blank"
+            rel="noreferrer"
+            variant="outlined"
+            startIcon={<DownloadIcon />}
+          >
+            下载发行版
+          </Button>
+        </Box>
+        <Box
+          sx={{
+            display: 'grid',
+            gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(2, minmax(0, 1fr))' },
+            gap: 1.5,
+            mt: 2,
+          }}
+        >
+          <TextField
+            label="Windows 安装命令"
+            value={RUNTIME_INSTALL_WINDOWS}
+            fullWidth
+            slotProps={{
+              input: {
+                readOnly: true,
+                endAdornment: (
+                  <Tooltip title="复制安装命令">
+                    <IconButton onClick={() => void copy(RUNTIME_INSTALL_WINDOWS, '安装命令')}>
+                      <ContentCopyIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                ),
+                sx: { fontFamily: MONO_FONT, fontSize: 12 },
+              },
+            }}
+          />
+          <TextField
+            label="macOS / Linux 安装命令"
+            value={RUNTIME_INSTALL_UNIX}
+            fullWidth
+            slotProps={{
+              input: {
+                readOnly: true,
+                endAdornment: (
+                  <Tooltip title="复制安装命令">
+                    <IconButton onClick={() => void copy(RUNTIME_INSTALL_UNIX, '安装命令')}>
+                      <ContentCopyIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                ),
+                sx: { fontFamily: MONO_FONT, fontSize: 12 },
+              },
+            }}
+          />
+        </Box>
+      </Paper>
       {loadError && (
         <Alert severity="error" sx={{ mb: 2 }}>
           节点状态加载失败：{loadError.message}

@@ -34,6 +34,9 @@ import {
   type WorkflowVariable,
   type Project,
   type Task,
+  type TaskType,
+  type TaskTypeVariable,
+  type TaskTypeDefaults,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { DeleteButton, EmptyState, PageHeader, StatusChip, useToast } from '../ui'
@@ -55,6 +58,10 @@ export default function WorkflowsPage() {
   const { data: projects = [] } = useQuery({
     queryKey: ['projects', wsId],
     queryFn: () => get<Project[]>(`/workspaces/${wsId}/projects`),
+  })
+  const { data: types = [] } = useQuery({
+    queryKey: ['types', wsId],
+    queryFn: () => get<TaskType[]>(`/workspaces/${wsId}/task-types`),
   })
   const { data: boardData } = useQuery({
     queryKey: ['board', wsId],
@@ -402,6 +409,7 @@ export default function WorkflowsPage() {
         <RunDialog
           wf={running}
           projects={projects}
+          types={types}
           onClose={() => setRunning(null)}
           onCreated={() => {
             setRunning(null)
@@ -562,11 +570,13 @@ function WorkflowMiniGraph({ stages }: { stages: WorkflowStage[] }) {
 function RunDialog({
   wf,
   projects,
+  types,
   onClose,
   onCreated,
 }: {
   wf: Workflow
   projects: Project[]
+  types: TaskType[]
   onClose: () => void
   onCreated: () => void
 }) {
@@ -576,26 +586,62 @@ function RunDialog({
   const [projectId, setProjectId] = useState('')
   const [tags, setTags] = useState('')
   const [priority, setPriority] = useState(0)
+  const [typeId, setTypeId] = useState('')
+  const [typeValues, setTypeValues] = useState<Record<string, string>>({})
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(variables.map((v) => [v.key, v.default || ''])),
   )
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const missing = variables.some((v) => v.required && !(values[v.key] || '').trim())
+  const selectedType = types.find((taskType) => taskType.id === typeId)
+  const typeVariables = parseJson<TaskTypeVariable[]>(selectedType?.variablesSchema, [])
+  const typeDefaults = parseJson<TaskTypeDefaults>(selectedType?.defaults, {})
+  const missing = variables.some(
+    (variable) => variable.required && !(values[variable.key] || '').trim(),
+  )
+  const missingType = typeVariables.some(
+    (variable) => variable.required && !(typeValues[variable.name] || '').trim(),
+  )
+  const selectType = (nextTypeId: string) => {
+    setTypeId(nextTypeId)
+    const nextType = types.find((taskType) => taskType.id === nextTypeId)
+    if (!nextType) {
+      setTypeValues({})
+      setProjectId('')
+      setPriority(0)
+      return
+    }
+    const nextVariables = parseJson<TaskTypeVariable[]>(nextType.variablesSchema, [])
+    const nextDefaults = parseJson<TaskTypeDefaults>(nextType.defaults, {})
+    setTypeValues(
+      Object.fromEntries(
+        nextVariables.map((variable) => [
+          variable.name,
+          variable.default == null ? '' : String(variable.default),
+        ]),
+      ),
+    )
+    setProjectId(nextDefaults.projectId || '')
+    setPriority(nextDefaults.priority ?? 0)
+  }
   const start = async () => {
     setBusy(true)
     setErr('')
     try {
       await post(`/workflows/${wf.id}/run`, {
-        title,
-        content,
+        title: title || undefined,
+        content: content || undefined,
+        typeId: typeId || undefined,
         projectId: projectId || undefined,
-        tags: tags
-          .split(',')
-          .map((x) => x.trim())
-          .filter(Boolean),
+        tags: [
+          ...(typeDefaults.tags || []),
+          ...tags
+            .split(',')
+            .map((tag) => tag.trim())
+            .filter(Boolean),
+        ],
         priority,
-        variables: values,
+        variables: { ...typeValues, ...values },
       })
       onCreated()
     } catch (e: any) {
@@ -615,12 +661,25 @@ function RunDialog({
         )}
         <Stack spacing={2} sx={{ mt: 1 }}>
           <TextField
+            select
+            label="任务类型模板（可选）"
+            value={typeId}
+            onChange={(event) => selectType(event.target.value)}
+            helperText="选择后自动应用标题、内容与默认执行上下文"
+          >
+            <MenuItem value="">不使用任务类型</MenuItem>
+            {types.map((taskType) => (
+              <MenuItem key={taskType.id} value={taskType.id}>
+                {taskType.icon} {taskType.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
             autoFocus
             label="任务标题"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            helperText="支持 {{变量名}}；发起时自动替换"
-            required
+            helperText="支持 {{变量名}}；留空时使用任务类型模板"
           />
           <TextField
             label="任务内容（目标 / 约束 / 验收）"
@@ -628,7 +687,27 @@ function RunDialog({
             onChange={(e) => setContent(e.target.value)}
             multiline
             minRows={5}
+            helperText="留空时使用任务类型内容模板"
           />
+          {typeVariables.map((variable) => (
+            <TextField
+              key={variable.name}
+              select={(variable.options || []).length > 0}
+              label={`${variable.label || variable.name}${variable.required ? ' *' : ''}`}
+              value={typeValues[variable.name] || ''}
+              helperText={variable.description}
+              onChange={(event) =>
+                setTypeValues((current) => ({ ...current, [variable.name]: event.target.value }))
+              }
+            >
+              {(variable.options || []).length > 0 && <MenuItem value="">请选择</MenuItem>}
+              {(variable.options || []).map((option) => (
+                <MenuItem key={option} value={option}>
+                  {option}
+                </MenuItem>
+              ))}
+            </TextField>
+          ))}
           {variables.map((v) => (
             <TextField
               key={v.key}
@@ -686,7 +765,7 @@ function RunDialog({
         <Button onClick={onClose}>取消</Button>
         <Button
           variant="contained"
-          disabled={busy || !title.trim() || missing}
+          disabled={busy || (!title.trim() && !selectedType) || missing || missingType}
           onClick={() => void start()}
         >
           发起

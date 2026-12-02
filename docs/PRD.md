@@ -115,11 +115,14 @@ flowchart TD
 
 ### FR-04 任务类型管理（任务模板）
 
-- 字段：名称、图标、标题模板、内容（提示词）模板、变量定义（名称/类型/必填/默认值）、默认属性（优先级、标签、目标项目、指派策略、入板泳道）。
-- 模板语法：`{{变量名}}`；创建任务时弹出变量表单，实时预览渲染后的标题与内容。
-- 支持从现有任务「另存为任务类型」。
-- 内置类型示例：Bug 修复、功能开发、代码评审、文档撰写、调研。
-- 验收：选类型 → 填 2 个变量 → 一键生成卡片，内容按模板渲染。
+- 字段：名称、图标、标题模板、内容（提示词）模板、变量定义（名称、显示名、说明、必填、默认值、选项）、默认属性（优先级、标签、目标项目、指派智能体、入口泳道）。
+- 模板语法：`{{变量名}}`；变量值只做单次替换，不会被二次展开。创建任务时弹出结构化变量表单，实时预览渲染后的标题与内容。
+- 默认泳道仅允许规划或待办；选择待办时实例化任务直接进入待办，选择规划时进入待规划。
+- 实例化时校验必填、选项与未知变量；默认属性中的项目、智能体与泳道必须属于当前工作区/看板。
+- 工作流发起可叠加任务类型模板：任务类型提供标题、内容与默认上下文，工作流变量与任务类型变量合并渲染。
+- 支持从现有任务「另存为任务类型」，保留内容与常用默认属性。
+- 内置类型示例：Bug 修复、功能开发、代码评审、文档撰写、调研；内置模板自带对应变量定义。
+- 验收：选类型 → 填 2 个变量 → 一键生成卡片，内容按模板渲染，默认项目/优先级/标签/指派/入口泳道正确生效。
 
 ### FR-05 自驱动可定制工作看板
 
@@ -220,6 +223,7 @@ stateDiagram-v2
 #### 3.6.2 工作流（DAG 多节点编排）
 
 - **定义**：工作区级模板，是由节点组成的有向无环图（DAG）。每个节点 = `key` + 名称 + 负责智能体 + **执行项目**（缺省继承主项目）+ 追加提示词 + `dependsOn`（依赖的节点 key 列表，空 = 入口节点）+ 可选 `when`（跳过条件）+ `maxRetries`（突然中断重试上限，缺省 2）。模板可定义发起变量，在任务标题、内容、标签与节点提示词中用 `{{key}}` 引用。保存时校验无环、`key` 唯一、依赖存在、变量合法。任务主项目 = 收尾节点所属项目（看板筛选与卡片展示用）。
+- **实例快照**：发起任务时固定保存模板名称、变量定义与节点 DAG；后续编辑或删除模板只影响新实例，运行中的任务继续使用快照。
 - **发起**：入口一句话描述任务（可叠加任务类型模板与工作流发起变量）→ 变量渲染并持久化 → 生成看板卡片（待办）→ 调度器派发所有**入口节点**（无 `dependsOn` 的节点），无需手动指派。
 - **并行推进**：依赖全部 `succeeded` / `skipped` 的节点即可派发；同一任务可同时有多个 Run 在跑。**并行度由 DAG 结构决定**（无并行配置项），仅受各智能体 `maxConcurrent` 约束。每个 Run 独立租约与心跳，互不阻塞。
 - **跳过条件 `when`**：仅声明式表达式（变量比较 / 上游产物路径是否存在 / 标签判断），求值 false → 节点 `skipped`，下游按「依赖已终结」继续。**不做** LLM 动态路由（那属于主管模式，已列为非目标）；用户也可手动跳过节点。
@@ -306,6 +310,7 @@ stateDiagram-v2
   2. 另一台可访问的电脑安装 `fux-runtime`（单二进制 / 一行安装脚本），执行 `fux-runtime join <地址> --code <配对码>`；局域网内可选 mDNS 自动发现控制面，只需输配对码；
   3. runtime 建立**出站 WebSocket 长连接**（SSE + REST 回退），自动上报能力：OS、已安装 CLI（探测 codex / opencode / pi / copilot）、本地项目目录、负载；
   4. admin 在节点页**一键批准** → 节点上线可调度。全程无需在远程机器开入站端口、无需配置 SSH / 反代（NAT 友好）。
+- 发布与安装：GitHub Releases 提供 Windows / Linux / macOS 独立 runtime 压缩包与 `SHA256SUMS`；节点页提供一行安装命令和下载入口。首次 `join` 后保存节点配置，重启使用 `fux-runtime run`，无需重复配对。
 - 通道职责（WS 双向）：Run 派发（ACP stdio 帧转发）、事件上报、心跳与租约续约、能力变更上报。
 - 断线治理：WS 自动重连（指数退避）；失联 → 其租约过期任务按 FR-05 规则回收。
 - 调度亲和：优先已有该项目检出的节点 → 具备所需 CLI 的节点 → 负载均衡。
@@ -482,7 +487,7 @@ flowchart LR
 | 工作区 / 成员         | `GET/POST /workspaces`，`GET/POST /workspaces/{id}/members`，`POST /workspaces/{id}/invitations`，`POST /invitations/{code}/accept`                                                                       |
 | 项目                  | `POST /workspaces/{id}/projects`，`POST /projects/{id}/test-connection`                                                                                                                                   |
 | 看板 / 泳道           | `GET /boards/{id}`，`PUT /boards/{id}/lanes`                                                                                                                                                              |
-| 任务类型              | `GET/POST /task-types`，`POST /task-types/{id}/instantiate`                                                                                                                                               |
+| 任务类型              | `GET/POST /task-types`，`POST /task-types/{id}/instantiate`，`POST /tasks/{id}/save-as-type`                                                                                                           |
 | 任务                  | `GET/POST /tasks`，`POST /tasks/{id}/transition`，`POST /tasks/{id}/comments`，`POST /tasks/{id}/archive`                                                                                                 |
 | 任务交付              | `GET/POST /tasks/{id}/deliveries`（按项目登记/回填 PR 链接），`POST /tasks/{id}/check-merge`，`POST /tasks/{id}/rewind`（从节点 N 返工），`POST /tasks/{id}/stages/{key}/skip`（人工跳过节点）            |
 | 审批                  | `POST /approvals/{id}/decide`                                                                                                                                                                             |

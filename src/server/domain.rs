@@ -94,7 +94,23 @@ pub async fn move_task(
     opts: MoveOpts,
 ) -> ApiResult<Task> {
     let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
-    let task = load_task_in_tx(&mut tx, task_id).await?;
+    let (updated, pending_events) = move_task_in_tx(&mut tx, task_id, to, actor, opts).await?;
+    tx.commit().await?;
+    for env in pending_events {
+        events::publish(&state.broadcast, env);
+    }
+    Ok(updated)
+}
+
+/// 在调用方事务内执行状态转移；事件随事务提交后由调用方统一广播。
+pub(crate) async fn move_task_in_tx(
+    tx: &mut SqliteConnection,
+    task_id: &str,
+    to: &str,
+    actor: &str,
+    opts: MoveOpts,
+) -> ApiResult<(Task, Vec<events::EventEnvelope>)> {
+    let task = load_task_in_tx(tx, task_id).await?;
     let from = task.status.clone();
     // 普通任务没有“恢复 Run”的语义，解除阻塞后必须重新排队。
     let to = if from == "blocked" && to == "in_progress" && task.workflow_id.is_none() {
@@ -109,7 +125,7 @@ pub async fn move_task(
         return Err(ApiError::conflict("任务已被他人更新，请刷新后重试"));
     }
     if from == to && to != "in_progress" {
-        return Ok(task);
+        return Ok((task, Vec::new()));
     }
     if !legal(&from, to) {
         return Err(ApiError::conflict(format!("非法状态转移: {from} → {to}")));
@@ -147,13 +163,13 @@ pub async fn move_task(
     if task.workflow_id.is_some() {
         if (from == "review" || from == "done") && to == "ready" {
             if let Some(env) =
-                crate::server::workflow::reset_sinks_for_rework_in_tx(&mut tx, task_id).await?
+                crate::server::workflow::reset_sinks_for_rework_in_tx(&mut *tx, task_id).await?
             {
                 pending_events.push(env);
             }
         } else if from == "blocked"
             && let Some(env) =
-                crate::server::workflow::reset_failed_runs_in_tx(&mut tx, task_id).await?
+                crate::server::workflow::reset_failed_runs_in_tx(&mut *tx, task_id).await?
         {
             pending_events.push(env);
         }
@@ -223,10 +239,10 @@ pub async fn move_task(
         return Err(ApiError::conflict("任务已被他人更新，请刷新后重试"));
     }
 
-    let updated = load_task_in_tx(&mut tx, task_id).await?;
+    let updated = load_task_in_tx(&mut *tx, task_id).await?;
     pending_events.push(
         events::append_in_tx(
-            &mut tx,
+            &mut *tx,
             task_id,
             "task.moved",
             actor,
@@ -235,11 +251,7 @@ pub async fn move_task(
         )
         .await?,
     );
-    tx.commit().await?;
-    for env in pending_events {
-        events::publish(&state.broadcast, env);
-    }
-    Ok(updated)
+    Ok((updated, pending_events))
 }
 
 /// 评论语义（PRD 3.5.3）：进行中→引导；已完成→返工；已阻塞→解答并自动解除。

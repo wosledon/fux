@@ -2138,3 +2138,534 @@ async fn qwen_cli_is_seeded_with_acp_args() {
             .any(|entry| { entry["entryId"] == "cli-qwen" })
     );
 }
+
+#[actix_web::test]
+async fn workflow_instance_keeps_snapshot_after_template_edit_and_delete() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "wf-snapshot").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "快照智能体", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    let aid = agent["id"].as_str().unwrap();
+    let (s, wf) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "旧模板",
+                    "stages": [{ "key": "old-stage", "name": "旧节点", "agentId": aid }]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{wf}");
+    let wid = wf["id"].as_str().unwrap();
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workflows/{wid}/run"))
+                .set_json(json!({ "title": "快照实例" })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task}");
+    let tid = task["id"].as_str().unwrap();
+    assert_ne!(task["workflowSnapshot"], "{}");
+
+    let (s, patched) = call(
+        &app,
+        auth(
+            test::TestRequest::patch()
+                .uri(&format!("/api/v1/workflows/{wid}"))
+                .set_json(json!({
+                    "name": "新模板",
+                    "stages": [{ "key": "new-stage", "name": "新节点", "agentId": aid }]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{patched}");
+    let (s, detail) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/tasks/{tid}")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{detail}");
+    assert_eq!(detail["workflow"]["name"], "旧模板");
+    let stages = fux::server::workflow::parse_stages(
+        &fux::server::workflow::stages_of(
+            &ctx.state,
+            &fux::server::domain::load_task(&ctx.state, tid)
+                .await
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .0,
+    )
+    .unwrap();
+    assert_eq!(stages[0].key, "old-stage");
+
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::delete().uri(&format!("/api/v1/workflows/{wid}")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let instance = fux::server::domain::load_task(&ctx.state, tid)
+        .await
+        .unwrap();
+    let (snapshot_wf, snapshot_stages) = fux::server::workflow::stages_of(&ctx.state, &instance)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot_wf.name, "旧模板");
+    assert_eq!(snapshot_stages[0].key, "old-stage");
+}
+
+#[actix_web::test]
+async fn condition_stage_cannot_be_manually_skipped() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "wf-skip-condition").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "跳过测试智能体", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    let aid = agent["id"].as_str().unwrap();
+    let (_, wf) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "条件跳过",
+                    "stages": [
+                        {
+                            "key": "gate", "name": "判断", "kind": "condition", "agentId": "",
+                            "condition": { "left": "mode", "op": "exists" },
+                            "cases": { "true": "work", "false": "work" }
+                        },
+                        { "key": "work", "name": "工作", "agentId": aid }
+                    ]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/api/v1/workflows/{}/run",
+                    wf["id"].as_str().unwrap()
+                ))
+                .set_json(json!({ "title": "条件跳过实例" })),
+            &owner,
+        ),
+    )
+    .await;
+    let tid = task["id"].as_str().unwrap();
+    let (s, v) = call(
+        &app,
+        auth(
+            test::TestRequest::post().uri(&format!("/api/v1/tasks/{tid}/stages/gate/skip")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 400, "{v}");
+}
+
+#[actix_web::test]
+async fn concurrent_workflow_finalize_is_idempotent() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "wf-finalize").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "收敛智能体", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    let aid = agent["id"].as_str().unwrap();
+    let (_, wf) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "单节点收敛",
+                    "stages": [{ "key": "only", "name": "唯一节点", "agentId": aid }]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/api/v1/workflows/{}/run",
+                    wf["id"].as_str().unwrap()
+                ))
+                .set_json(json!({ "title": "并发收敛实例" })),
+            &owner,
+        ),
+    )
+    .await;
+    let tid = task["id"].as_str().unwrap();
+    fux::server::domain::move_task(&ctx.state, tid, "in_progress", "system", Default::default())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO runs (id, task_id, agent_id, node_id, stage, stage_key, status, branch, started_at, ended_at) \
+         VALUES (?,?,?,?,0,'only','finished','fux/task-test/only',?,?)",
+    )
+    .bind(fux::new_id())
+    .bind(tid)
+    .bind(aid)
+    .bind("local")
+    .bind(fux::now())
+    .bind(fux::now())
+    .execute(&ctx.state.db)
+    .await
+    .unwrap();
+    let (a, b) = tokio::join!(
+        fux::server::workflow::spawn_ready(&ctx.state, tid),
+        fux::server::workflow::spawn_ready(&ctx.state, tid)
+    );
+    assert!(a.is_ok(), "{a:?}");
+    assert!(b.is_ok(), "{b:?}");
+    let completed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM task_events WHERE task_id = ? AND kind = 'workflow.completed'",
+    )
+    .bind(tid)
+    .fetch_one(&ctx.state.db)
+    .await
+    .unwrap();
+    assert_eq!(completed, 1);
+    let status: String = sqlx::query_scalar("SELECT status FROM tasks WHERE id = ?")
+        .bind(tid)
+        .fetch_one(&ctx.state.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "review");
+}
+
+#[actix_web::test]
+async fn task_type_defaults_and_variables_drive_instantiation() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "task-type-defaults").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let repo = ctx._dir.path().join("task-type-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/projects"))
+                .set_json(json!({ "name": "模板项目", "kind": "local", "localPath": repo.to_string_lossy() })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "模板智能体", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, board) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/workspaces/{ws}/board")),
+            &owner,
+        ),
+    )
+    .await;
+    let ready_lane = board["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["kind"] == "ready")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let (s, task_type) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/task-types"))
+                .set_json(json!({
+                    "name": "缺陷模板",
+                    "titleTemplate": "修复: {{title}}",
+                    "contentTemplate": "## 标题\n{{title}}\n级别 {{severity}}",
+                    "variablesSchema": [
+                        { "name": "title", "label": "标题", "required": true },
+                        { "name": "severity", "label": "级别", "required": true, "default": "p1", "options": ["p1", "p2"] }
+                    ],
+                    "defaults": {
+                        "projectId": project["id"],
+                        "priority": 2,
+                        "tags": ["template", "bug"],
+                        "assigneeAgentId": agent["id"],
+                        "laneId": ready_lane
+                    }
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task_type}");
+    let type_id = task_type["id"].as_str().unwrap();
+
+    for variables in [
+        json!({}),
+        json!({ "title": "登录", "severity": "p9" }),
+        json!({ "title": "登录", "severity": "p1", "unknown": "x" }),
+    ] {
+        let (status, body) = call(
+            &app,
+            auth(
+                test::TestRequest::post()
+                    .uri(&format!("/api/v1/task-types/{type_id}/instantiate"))
+                    .set_json(json!({ "variables": variables })),
+                &owner,
+            ),
+        )
+        .await;
+        assert_eq!(status, 400, "非法模板变量应被拒绝: {body}");
+    }
+
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/task-types/{type_id}/instantiate"))
+                .set_json(json!({ "variables": { "title": "登录", "severity": "p1" } })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task}");
+    assert_eq!(task["title"], "修复: 登录");
+    assert_eq!(task["content"], "## 标题\n登录\n级别 p1");
+    assert_eq!(task["status"], "ready");
+    assert_eq!(task["projectId"], project["id"]);
+    assert_eq!(task["priority"], 2);
+    assert_eq!(task["assigneeAgentId"], agent["id"]);
+    assert_eq!(task["laneId"], ready_lane);
+    let tags: Vec<String> = serde_json::from_str(task["tags"].as_str().unwrap()).unwrap();
+    assert_eq!(tags, vec!["template", "bug"]);
+}
+
+#[actix_web::test]
+async fn save_task_as_type_preserves_content_and_defaults() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "save-as-type").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let repo = ctx._dir.path().join("save-type-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/projects"))
+                .set_json(json!({ "name": "另存项目", "kind": "local", "localPath": repo.to_string_lossy() })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "另存智能体", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, board) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/workspaces/{ws}/board")),
+            &owner,
+        ),
+    )
+    .await;
+    let ready_lane = board["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|lane| lane["kind"] == "ready")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    let (_, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/tasks")
+                .set_json(json!({
+                    "boardId": board["board"]["id"],
+                    "title": "另存为类型的任务",
+                    "content": "保留内容",
+                    "projectId": project["id"],
+                    "assigneeAgentId": agent["id"],
+                    "priority": 3,
+                    "tags": ["saved"],
+                    "laneId": ready_lane
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (s, task_type) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/api/v1/tasks/{}/save-as-type",
+                    task["id"].as_str().unwrap()
+                ))
+                .set_json(json!({ "name": "另存模板" })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task_type}");
+    assert_eq!(task_type["titleTemplate"], "另存为类型的任务");
+    assert_eq!(task_type["contentTemplate"], "保留内容");
+    let defaults: Value = serde_json::from_str(task_type["defaults"].as_str().unwrap()).unwrap();
+    assert_eq!(defaults["projectId"], project["id"]);
+    assert_eq!(defaults["assigneeAgentId"], agent["id"]);
+    assert_eq!(defaults["priority"], 3);
+    assert_eq!(defaults["laneId"], ready_lane);
+    assert_eq!(defaults["tags"], json!(["saved"]));
+}
+
+#[actix_web::test]
+async fn workflow_run_applies_task_type_template() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "workflow-task-type").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+    let repo = ctx._dir.path().join("workflow-type-repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/projects"))
+                .set_json(json!({ "name": "工作流模板项目", "kind": "local", "localPath": repo.to_string_lossy() })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "工作流模板智能体", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, task_type) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/task-types"))
+                .set_json(json!({
+                    "name": "工作流任务模板",
+                    "titleTemplate": "{{topic}} / {{goal}}",
+                    "contentTemplate": "目标 {{goal}}\n主题 {{topic}}",
+                    "variablesSchema": [{ "name": "topic", "label": "主题", "required": true }],
+                    "defaults": { "projectId": project["id"], "priority": 2, "tags": ["from-type"] }
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, wf) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "模板叠加工作流",
+                    "variables": [{ "key": "goal", "label": "目标", "required": true }],
+                    "stages": [{ "key": "work", "name": "执行", "agentId": agent["id"], "projectId": project["id"] }]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!(
+                    "/api/v1/workflows/{}/run",
+                    wf["id"].as_str().unwrap()
+                ))
+                .set_json(json!({
+                    "typeId": task_type["id"],
+                    "variables": { "topic": "登录", "goal": "完成认证" }
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task}");
+    assert_eq!(task["title"], "登录 / 完成认证");
+    assert_eq!(task["content"], "目标 完成认证\n主题 登录");
+    assert_eq!(task["projectId"], project["id"]);
+    assert_eq!(task["priority"], 2);
+    let tags: Vec<String> = serde_json::from_str(task["tags"].as_str().unwrap()).unwrap();
+    assert_eq!(tags, vec!["from-type"]);
+}

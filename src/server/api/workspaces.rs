@@ -17,36 +17,41 @@ const DEFAULT_LANES: [(&str, &str); 7] = [
     ("archived", "已归档"),
 ];
 
-const DEFAULT_TASK_TYPES: [(&str, &str, &str, &str); 5] = [
+const DEFAULT_TASK_TYPES: [(&str, &str, &str, &str, &str); 5] = [
     (
         "Bug 修复",
         "🐛",
         "修复: {{title}}",
         "## 现象\n{{problem}}\n\n## 期望\n{{expected}}\n\n请定位根因并修复，补充必要的测试。",
+        r#"[{"name":"title","label":"标题","required":true},{"name":"problem","label":"现象","required":true},{"name":"expected","label":"期望","required":true}]"#,
     ),
     (
         "功能开发",
         "✨",
         " feat: {{title}}",
         "## 需求\n{{requirement}}\n\n## 验收标准\n{{acceptance}}",
+        r#"[{"name":"title","label":"标题","required":true},{"name":"requirement","label":"需求","required":true},{"name":"acceptance","label":"验收标准","required":true}]"#,
     ),
     (
         "代码评审",
         "🔍",
         "评审: {{title}}",
         "请评审 {{target}} 的实现，关注正确性、安全性与可维护性，输出评审意见。",
+        r#"[{"name":"title","label":"标题","required":true},{"name":"target","label":"评审目标","required":true}]"#,
     ),
     (
         "文档撰写",
         "📝",
         "文档: {{title}}",
         "请为 {{target}} 撰写文档，包含 {{outline}}。",
+        r#"[{"name":"title","label":"标题","required":true},{"name":"target","label":"文档对象","required":true},{"name":"outline","label":"大纲","required":true}]"#,
     ),
     (
         "调研",
         "🔬",
         "调研: {{title}}",
         "## 背景\n{{background}}\n\n## 问题\n{{question}}\n\n请输出结论与建议。",
+        r#"[{"name":"title","label":"标题","required":true},{"name":"background","label":"背景","required":true},{"name":"question","label":"问题","required":true}]"#,
     ),
 ];
 
@@ -86,9 +91,10 @@ pub async fn create_workspace(
             .execute(&mut *tx)
             .await?;
     }
-    for (name, icon, title_t, content_t) in DEFAULT_TASK_TYPES {
-        sqlx::query("INSERT INTO task_types (id, workspace_id, name, icon, title_template, content_template) VALUES (?,?,?,?,?,?)")
+    for (name, icon, title_t, content_t, variables_schema) in DEFAULT_TASK_TYPES {
+        sqlx::query("INSERT INTO task_types (id, workspace_id, name, icon, title_template, content_template, variables_schema) VALUES (?,?,?,?,?,?,?)")
             .bind(crate::new_id()).bind(&ws_id).bind(name).bind(icon).bind(title_t).bind(content_t)
+            .bind(variables_schema)
             .execute(&mut *tx).await?;
     }
     tx.commit().await?;

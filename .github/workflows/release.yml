@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要发布的版本标签，例如 v0.1.0（必须与 Cargo.toml 版本一致）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+      - name: 校验版本标签
+        id: version
+        env:
+          REQUESTED_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="$REQUESTED_TAG"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$ ]]; then
+            echo "版本标签格式不正确：$tag" >&2
+            exit 1
+          fi
+          version="${tag#v}"
+          cargo_version="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' Cargo.toml | head -n1)"
+          if [[ "$version" != "$cargo_version" ]]; then
+            echo "标签 $tag 与 Cargo.toml 版本 $cargo_version 不一致。" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            runtime: windows-x86_64
+            package: powershell
+          - os: ubuntu-22.04
+            runtime: linux-x86_64
+            package: bash
+          - os: ubuntu-24.04-arm
+            runtime: linux-aarch64
+            package: bash
+          - os: macos-15
+            runtime: macos-aarch64
+            package: bash
+          - os: macos-15-intel
+            runtime: macos-x86_64
+            package: bash
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.runtime }}
+      - name: 打包 Windows
+        if: matrix.package == 'powershell'
+        shell: pwsh
+        env:
+          FUX_RUNTIME_VERSION: ${{ needs.verify.outputs.version }}
+        run: ./scripts/package-runtime.ps1 -Runtime "${{ matrix.runtime }}" -Version "$env:FUX_RUNTIME_VERSION"
+      - name: 打包 Unix
+        if: matrix.package == 'bash'
+        env:
+          FUX_RUNTIME_VERSION: ${{ needs.verify.outputs.version }}
+        run: bash scripts/package-runtime.sh "${{ matrix.runtime }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.runtime }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-*
+          path: artifacts
+          merge-multiple: true
+      - name: 生成校验和
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum fux-runtime-*.zip fux-runtime-*.tar.gz > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: Fux runtime ${{ needs.verify.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            artifacts/fux-runtime-*
+            artifacts/SHA256SUMS
+          fail_on_unmatched_files: true

@@ -59,6 +59,8 @@ import {
   type Agent,
   type Workflow,
   type TaskType,
+  type TaskTypeVariable,
+  type TaskTypeDefaults,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { DISPLAY_FONT, LANE_ACCENT, MONO_FONT } from '../theme'
@@ -949,9 +951,10 @@ export default function BoardPage() {
         projects={projects}
         agents={agents}
         types={types}
+        lanes={lanes}
         onCreated={() => {
           invalidate()
-          toast('任务已创建（待规划）', 'success')
+          toast('任务已创建', 'success')
         }}
       />
     </Box>
@@ -986,6 +989,7 @@ function CreateTaskDialog({
   projects,
   agents,
   types,
+  lanes,
   onCreated,
 }: {
   open: boolean
@@ -994,6 +998,7 @@ function CreateTaskDialog({
   projects: Project[]
   agents: Agent[]
   types: TaskType[]
+  lanes: Lane[]
   onCreated: () => void
 }) {
   const [title, setTitle] = useState('')
@@ -1002,29 +1007,80 @@ function CreateTaskDialog({
   const [projectId, setProjectId] = useState('')
   const [priority, setPriority] = useState(0)
   const [assignee, setAssignee] = useState('')
+  const [tags, setTags] = useState('')
+  const [laneId, setLaneId] = useState('')
   const [vars, setVars] = useState<Record<string, string>>({})
   const [err, setErr] = useState('')
-  const type = types.find((t) => t.id === typeId)
-  const schema = parseJson<
-    { name: string; label?: string; required?: boolean; default?: string }[]
-  >(type?.variablesSchema, [])
-  const previewTitle = type ? renderTemplate(type.titleTemplate, vars) : title
-  const previewContent = type ? renderTemplate(type.contentTemplate, vars) : content
-  const project = projects.find((p) => p.id === projectId)
+  const type = types.find((taskType) => taskType.id === typeId)
+  const schema = parseJson<TaskTypeVariable[]>(type?.variablesSchema, [])
+  const previewVars = useMemo(() => {
+    const values: Record<string, string> = {}
+    for (const variable of schema) {
+      values[variable.name] = variable.default == null ? '' : String(variable.default)
+    }
+    return { ...values, ...vars }
+  }, [schema, vars])
+  const missingRequired = schema.some(
+    (variable) => variable.required && !(previewVars[variable.name] || '').trim(),
+  )
+  const previewTitle = type ? renderTemplate(type.titleTemplate, previewVars) : title
+  const previewContent = type ? renderTemplate(type.contentTemplate, previewVars) : content
+  const project = projects.find((item) => item.id === projectId)
   const assigneeAgent = assignee.startsWith('agent:')
-    ? agents.find((a) => a.id === assignee.slice(6))
+    ? agents.find((agent) => agent.id === assignee.slice(6))
     : undefined
+  const entryLane = lanes.find((lane) => lane.id === laneId)
+
+  const selectType = (nextTypeId: string) => {
+    setTypeId(nextTypeId)
+    setErr('')
+    const nextType = types.find((taskType) => taskType.id === nextTypeId)
+    if (!nextType) {
+      setVars({})
+      setProjectId('')
+      setPriority(0)
+      setAssignee('')
+      setTags('')
+      setLaneId('')
+      return
+    }
+    const nextSchema = parseJson<TaskTypeVariable[]>(nextType.variablesSchema, [])
+    const nextDefaults = parseJson<TaskTypeDefaults>(nextType.defaults, {})
+    setVars(
+      Object.fromEntries(
+        nextSchema.map((variable) => [
+          variable.name,
+          variable.default == null ? '' : String(variable.default),
+        ]),
+      ),
+    )
+    setProjectId(nextDefaults.projectId || '')
+    setPriority(nextDefaults.priority ?? 0)
+    setAssignee(nextDefaults.assigneeAgentId ? `agent:${nextDefaults.assigneeAgentId}` : '')
+    setTags((nextDefaults.tags || []).join(', '))
+    setLaneId(nextDefaults.laneId || '')
+  }
 
   const submit = async () => {
     setErr('')
+    if (missingRequired) {
+      setErr('请填写所有必填模板变量')
+      return
+    }
     try {
       const [kind, id] = assignee ? assignee.split(':') : ['', '']
+      const parsedTags = tags
+        .split(',')
+        .map((tag) => tag.trim())
+        .filter(Boolean)
       if (typeId) {
         await post(`/task-types/${typeId}/instantiate`, {
-          variables: vars,
+          variables: previewVars,
           projectId: projectId || undefined,
           priority,
+          tags: parsedTags,
           assigneeAgentId: kind === 'agent' ? id : undefined,
+          laneId: laneId || undefined,
         })
       } else {
         await post('/tasks', {
@@ -1033,7 +1089,9 @@ function CreateTaskDialog({
           content,
           projectId: projectId || undefined,
           priority,
+          tags: parsedTags,
           assigneeAgentId: kind === 'agent' ? id : undefined,
+          laneId: laneId || undefined,
         })
       }
       onCreated()
@@ -1044,6 +1102,8 @@ function CreateTaskDialog({
       setVars({})
       setAssignee('')
       setPriority(0)
+      setTags('')
+      setLaneId('')
     } catch (e: any) {
       setErr(e.message)
     }
@@ -1103,7 +1163,7 @@ function CreateTaskDialog({
             描述目标，选择执行上下文，随后进入待规划
           </Typography>
         </Box>
-        <Chip size="small" color="primary" variant="outlined" label="待规划" />
+        <Chip size="small" color="primary" variant="outlined" label={entryLane?.name || '规划'} />
       </Box>
 
       <DialogContent sx={{ p: 0 }}>
@@ -1114,10 +1174,7 @@ function CreateTaskDialog({
           <Box sx={{ display: 'flex', gap: 1, overflowX: 'auto', pb: 1 }}>
             <Paper
               elevation={0}
-              onClick={() => {
-                setTypeId('')
-                setVars({})
-              }}
+              onClick={() => selectType('')}
               sx={{
                 minWidth: 136,
                 p: 1.25,
@@ -1144,10 +1201,7 @@ function CreateTaskDialog({
               <Paper
                 key={t.id}
                 elevation={0}
-                onClick={() => {
-                  setTypeId(t.id)
-                  setVars({})
-                }}
+                onClick={() => selectType(t.id)}
                 sx={{
                   minWidth: 156,
                   p: 1.25,
@@ -1272,6 +1326,30 @@ function CreateTaskDialog({
                     </MenuItem>
                   ))}
                 </TextField>
+                <TextField
+                  size="small"
+                  fullWidth
+                  label="标签（逗号分隔）"
+                  value={tags}
+                  onChange={(event) => setTags(event.target.value)}
+                />
+                <TextField
+                  select
+                  size="small"
+                  fullWidth
+                  label="入口泳道"
+                  value={laneId}
+                  onChange={(event) => setLaneId(event.target.value)}
+                >
+                  <MenuItem value="">默认规划泳道</MenuItem>
+                  {lanes
+                    .filter((lane) => ['planning', 'ready'].includes(lane.kind))
+                    .map((lane) => (
+                      <MenuItem key={lane.id} value={lane.id}>
+                        {lane.name}
+                      </MenuItem>
+                    ))}
+                </TextField>
                 <Box>
                   <Typography
                     variant="caption"
@@ -1348,6 +1426,14 @@ function CreateTaskDialog({
                   <Chip size="small" variant="outlined" label={assigneeAgent.name} />
                 )}
                 {priority > 0 && <Chip size="small" color="primary" label={`P${priority}`} />}
+                {entryLane && <Chip size="small" variant="outlined" label={entryLane.name} />}
+                {tags
+                  .split(',')
+                  .map((tag) => tag.trim())
+                  .filter(Boolean)
+                  .map((tag) => (
+                    <Chip key={tag} size="small" variant="outlined" label={tag} />
+                  ))}
                 {!project && !assigneeAgent && priority === 0 && (
                   <Typography variant="caption" color="text.secondary">
                     自动选择项目与智能体
@@ -1391,7 +1477,11 @@ function CreateTaskDialog({
           创建后可在任务详情继续补充评论与上下文
         </Typography>
         <Button onClick={onClose}>取消</Button>
-        <Button variant="contained" onClick={submit} disabled={!typeId && !title.trim()}>
+        <Button
+          variant="contained"
+          onClick={submit}
+          disabled={missingRequired || (!typeId && !title.trim())}
+        >
           创建任务
         </Button>
       </Box>

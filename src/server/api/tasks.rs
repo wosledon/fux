@@ -19,6 +19,7 @@ pub struct NewTask {
     pub priority: i64,
     pub tags: Vec<String>,
     pub assignee_agent_id: Option<String>,
+    pub lane_id: Option<String>,
     pub created_by: Option<String>,
 }
 
@@ -90,22 +91,33 @@ pub async fn create_task(state: &SharedState, n: NewTask) -> ApiResult<Task> {
         n.type_id.as_deref(),
         n.project_id.as_deref(),
         n.assignee_agent_id.as_deref(),
-        None,
+        n.lane_id.as_deref(),
     )
     .await?;
-    let lane: Option<Lane> = sqlx::query_as(
-        "SELECT * FROM lanes WHERE board_id = ? AND kind = 'planning' ORDER BY position LIMIT 1",
-    )
-    .bind(&n.board_id)
-    .fetch_optional(&state.db)
-    .await?;
+    let lane: Option<Lane> = match &n.lane_id {
+        Some(lane_id) => sqlx::query_as::<_, Lane>("SELECT * FROM lanes WHERE id = ?")
+            .bind(lane_id)
+            .fetch_optional(&state.db)
+            .await?,
+        None => sqlx::query_as::<_, Lane>(
+            "SELECT * FROM lanes WHERE board_id = ? AND kind = 'planning' ORDER BY position LIMIT 1",
+        )
+        .bind(&n.board_id)
+        .fetch_optional(&state.db)
+        .await?,
+    };
+    let status = match lane.as_ref().map(|lane| lane.kind.as_str()) {
+        Some("ready") => "ready",
+        Some("planning") | None => "planning",
+        Some(_) => return Err(ApiError::bad_request("新建任务只能进入规划或待办泳道")),
+    };
     let id = crate::new_id();
     let branch = format!("fux/task-{}", &id[..8]);
     sqlx::query(
         "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, title, content, status, lane_id, priority, tags, assignee_agent_id, branch, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&id).bind(&n.board_id).bind(&n.workspace_id).bind(&n.type_id).bind(&n.project_id)
-    .bind(&n.title).bind(&n.content).bind("planning")
+    .bind(&n.title).bind(&n.content).bind(status)
     .bind(lane.map(|l| l.id)).bind(n.priority)
     .bind(serde_json::to_string(&n.tags).unwrap_or_else(|_| "[]".into()))
     .bind(&n.assignee_agent_id).bind(&branch).bind(&n.created_by)
@@ -237,7 +249,11 @@ async fn list(
         } else {
             t.run_count = Some(0);
         }
-        if let Some(wid) = &t.workflow_id
+        if let Some(snapshot) = crate::server::workflow::snapshot_of(t).ok().flatten() {
+            t.workflow_name = Some(snapshot.name);
+            t.stage_total = Some(snapshot.stages.len() as i64);
+            t.stage_done = Some(stage_done.get(&t.id).copied().unwrap_or(0));
+        } else if let Some(wid) = &t.workflow_id
             && let Some((name, total)) = workflow_map.get(wid)
         {
             t.workflow_name = Some(name.clone());
@@ -259,6 +275,7 @@ struct CreateReq {
     priority: Option<i64>,
     tags: Option<Vec<String>>,
     assignee_agent_id: Option<String>,
+    lane_id: Option<String>,
 }
 
 async fn create(
@@ -283,6 +300,7 @@ async fn create(
             priority: body.priority.unwrap_or(0),
             tags: body.tags.clone().unwrap_or_default(),
             assignee_agent_id: body.assignee_agent_id.clone(),
+            lane_id: body.lane_id.clone(),
             created_by: Some(user.id.clone()),
         },
     )
@@ -309,10 +327,9 @@ async fn get(
             .ok(),
         None => None,
     };
-    let workflow = match &task.workflow_id {
-        Some(wid) => crate::server::workflow::load(&state, wid).await.ok(),
-        None => None,
-    };
+    let workflow = crate::server::workflow::stages_of(&state, &task)
+        .await?
+        .map(|(workflow, _)| workflow);
     let deliveries = sqlx::query_as::<_, crate::server::models::Delivery>(
         "SELECT * FROM deliveries WHERE task_id = ? ORDER BY created_at",
     )

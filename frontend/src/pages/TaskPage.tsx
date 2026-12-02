@@ -48,6 +48,7 @@ import UnfoldMoreIcon from '@mui/icons-material/UnfoldMore'
 import UnfoldLessIcon from '@mui/icons-material/UnfoldLess'
 import PsychologyOutlinedIcon from '@mui/icons-material/PsychologyOutlined'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
+import SaveAltIcon from '@mui/icons-material/SaveAlt'
 import {
   get,
   post,
@@ -552,6 +553,21 @@ export default function TaskPage() {
               </Box>
             </Box>
             <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', alignItems: 'center', pt: 0.25 }}>
+              {isAdmin && (
+                <Button
+                  variant="outlined"
+                  startIcon={<SaveAltIcon />}
+                  disabled={busy}
+                  onClick={() =>
+                    action(async () => {
+                      await post(`/tasks/${taskId}/save-as-type`, {})
+                      await qc.invalidateQueries({ queryKey: ['types', wsId] })
+                    }, '已另存为任务类型')
+                  }
+                >
+                  另存为类型
+                </Button>
+              )}
               {task.status === 'planning' && (
                 <Button
                   variant="contained"
@@ -2688,11 +2704,12 @@ function WorkflowFlowPanel({
   )
   const { latest, statusOf, metaOf } = useStageStatus(runs)
   const levelOf = (s: WorkflowStage, depth = 0): number => {
-    if (depth > 20 || s.dependsOn.length === 0) return 0
+    const upstream = [...s.dependsOn, ...Object.values(s.cases || {})]
+    if (depth > 20 || upstream.length === 0) return 0
     return (
       1 +
       Math.max(
-        ...s.dependsOn.map((k) => {
+        ...upstream.map((k) => {
           const d = stages.find((x) => x.key === k)
           return d ? levelOf(d, depth + 1) : 0
         }),
@@ -2788,14 +2805,23 @@ function WorkflowFlowPanel({
                           variant={st === 'pending' ? 'outlined' : 'filled'}
                         />
                       </Box>
-                      <Typography variant="caption" color="text.secondary" display="block">
-                        项目：{projects.find((p) => p.id === s.projectId)?.name || '继承主项目'} ·
-                        智能体：
-                        {agents.find((a) => a.id === s.agentId)?.name || s.agentId.slice(0, 8)}
-                      </Typography>
+                      {s.kind === 'condition' ? (
+                        <Typography variant="caption" color="text.secondary" display="block">
+                          逻辑判断：{s.condition?.left} {s.condition?.op} {s.condition?.right || ''}
+                          {' · '}TRUE → {s.cases?.true || '未连接'} / FALSE →{' '}
+                          {s.cases?.false || '未连接'}
+                        </Typography>
+                      ) : (
+                        <Typography variant="caption" color="text.secondary" display="block">
+                          项目：{projects.find((p) => p.id === s.projectId)?.name || '继承主项目'} ·
+                          智能体：
+                          {agents.find((a) => a.id === s.agentId)?.name || s.agentId.slice(0, 8)}
+                        </Typography>
+                      )}
                       <Typography variant="caption" color="text.secondary" display="block">
                         {s.dependsOn.length ? `依赖：${s.dependsOn.join(', ')}` : '入口节点'}
-                        {s.when ? ` · 条件：${s.when}` : ''} · 重试上限 {s.maxRetries ?? 2}
+                        {s.when ? ` · 跳过条件：${s.when}` : ''}
+                        {s.kind !== 'condition' ? ` · 重试上限 ${s.maxRetries ?? 2}` : ''}
                       </Typography>
                       {r && (
                         <Typography variant="caption" color="text.secondary" display="block">
@@ -2814,6 +2840,7 @@ function WorkflowFlowPanel({
                           )}
                         {isAdmin &&
                           taskStatus === 'in_progress' &&
+                          s.kind !== 'condition' &&
                           st !== 'succeeded' &&
                           st !== 'skipped' && (
                             <Button size="small" sx={{ mt: 0.75 }} onClick={() => onSkip(s.key)}>

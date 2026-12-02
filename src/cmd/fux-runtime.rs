@@ -4,6 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use fux::git;
 use fux::proto::{Capabilities, RuntimeMsg, ServerMsg, probe_clis};
 use fux::runner::{RunOutcome, RunSink, RunSpec};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 #[derive(Parser)]
-#[command(name = "fux-runtime", about = "Fux 节点执行器：安装即注册")]
+#[command(name = "fux-runtime", version, about = "Fux 节点执行器：安装即注册")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -19,7 +20,7 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum Cmd {
-    /// 配对并加入控制面
+    /// 配对并加入控制面，随后保持连接
     Join {
         /// 控制面地址，如 http://192.168.1.10:8080
         server: String,
@@ -31,10 +32,24 @@ enum Cmd {
         #[arg(long, default_value = "fux-data")]
         data_dir: String,
     },
+    /// 使用已保存的配对信息重新连接控制面
+    Run {
+        /// 保存 runtime.json 的数据目录
+        #[arg(long, default_value = "fux-data")]
+        data_dir: String,
+    },
 }
 
 type Perms = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
 type Cancels = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<()>>>>;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct RuntimeConfig {
+    server: String,
+    token: String,
+    node_id: String,
+    name: String,
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -43,41 +58,92 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let Cmd::Join {
-        server,
-        code,
-        name,
-        data_dir,
-    } = Cli::parse().cmd;
-    let server = server.trim_end_matches('/').to_string();
-    let data_dir = PathBuf::from(data_dir);
-    tokio::fs::create_dir_all(&data_dir).await?;
+    match Cli::parse().cmd {
+        Cmd::Join {
+            server,
+            code,
+            name,
+            data_dir,
+        } => {
+            let server = server.trim_end_matches('/').to_string();
+            let data_dir = PathBuf::from(data_dir);
+            tokio::fs::create_dir_all(&data_dir).await?;
 
-    let caps = Capabilities {
-        os: std::env::consts::OS.to_string(),
-        clis: probe_clis(),
-        project_paths: vec![],
-        load: 0,
-    };
-    println!("探测到 CLI: {:?}", caps.clis);
+            let caps = Capabilities {
+                os: std::env::consts::OS.to_string(),
+                clis: probe_clis(),
+                project_paths: vec![],
+                load: 0,
+            };
+            println!("探测到 CLI: {:?}", caps.clis);
 
-    // 1. 配对（REST，一次性码）
-    let resp = reqwest::Client::new()
-        .post(format!("{server}/api/v1/nodes/pair"))
-        .json(&json!({ "code": code, "name": name, "capabilities": caps }))
-        .send()
-        .await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("配对失败: {}", resp.text().await?);
+            // 1. 配对（REST，一次性码）
+            let resp = reqwest::Client::new()
+                .post(format!("{server}/api/v1/nodes/pair"))
+                .json(&json!({ "code": code, "name": name, "capabilities": caps }))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                anyhow::bail!("配对失败: {}", resp.text().await?);
+            }
+            let v: Value = resp.json().await?;
+            let token = v["token"].as_str().unwrap_or_default().to_string();
+            let node_id = v["nodeId"].as_str().unwrap_or_default().to_string();
+            if token.is_empty() || node_id.is_empty() {
+                anyhow::bail!("配对响应缺少节点令牌或节点 ID。");
+            }
+            let config = RuntimeConfig {
+                server: server.clone(),
+                token: token.clone(),
+                node_id: node_id.clone(),
+                name: name.clone(),
+            };
+            save_config(&data_dir, &config).await?;
+            println!("配对成功，节点 {node_id}，等待 admin 批准…");
+            connect_loop(&server, &token, &data_dir).await
+        }
+        Cmd::Run { data_dir } => {
+            let data_dir = PathBuf::from(data_dir);
+            let config = load_config(&data_dir).await?;
+            println!(
+                "已加载节点 {}（{}），正在连接控制面…",
+                config.node_id, config.name
+            );
+            connect_loop(&config.server, &config.token, &data_dir).await
+        }
     }
-    let v: Value = resp.json().await?;
-    let token = v["token"].as_str().unwrap_or_default().to_string();
-    let node_id = v["nodeId"].as_str().unwrap_or_default().to_string();
-    println!("配对成功，节点 {node_id}，等待 admin 批准…");
+}
 
+fn config_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("runtime.json")
+}
+
+async fn save_config(data_dir: &Path, config: &RuntimeConfig) -> anyhow::Result<()> {
+    let path = config_path(data_dir);
+    tokio::fs::write(&path, serde_json::to_vec_pretty(config)?).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await?;
+    }
+    Ok(())
+}
+
+async fn load_config(data_dir: &Path) -> anyhow::Result<RuntimeConfig> {
+    let path = config_path(data_dir);
+    let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        anyhow::anyhow!(
+            "无法读取 {}：{e}。请先执行 fux-runtime join 完成配对。",
+            path.display()
+        )
+    })?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn connect_loop(server: &str, token: &str, data_dir: &Path) -> anyhow::Result<()> {
     let mut reconnect_attempt = 0u32;
     loop {
-        match run_connection(&server, &token, &data_dir).await {
+        match run_connection(server, token, data_dir).await {
             Ok(true) => reconnect_attempt = 0,
             Ok(false) => {
                 println!("节点令牌已失效，runtime 退出；如需重新加入请使用新配对码。");
@@ -416,4 +482,26 @@ async fn execute_run(
         head,
         error,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn runtime_config_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = RuntimeConfig {
+            server: "http://127.0.0.1:8080".into(),
+            token: "test-token".into(),
+            node_id: "node-1".into(),
+            name: "test-node".into(),
+        };
+        save_config(dir.path(), &config).await.unwrap();
+        let loaded = load_config(dir.path()).await.unwrap();
+        assert_eq!(loaded.server, config.server);
+        assert_eq!(loaded.token, config.token);
+        assert_eq!(loaded.node_id, config.node_id);
+        assert_eq!(loaded.name, config.name);
+    }
 }

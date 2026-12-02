@@ -128,6 +128,53 @@ impl StageSpec {
     }
 }
 
+/// 工作流实例快照：发起后固定节点、变量与展示信息，模板编辑只影响新实例。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowSnapshot {
+    pub name: String,
+    pub description: String,
+    pub variables: Vec<WorkflowVariable>,
+    pub stages: Vec<StageSpec>,
+}
+
+impl WorkflowSnapshot {
+    pub fn from_workflow(wf: &Workflow) -> ApiResult<Self> {
+        Ok(Self {
+            name: wf.name.clone(),
+            description: wf.description.clone(),
+            variables: parse_variables(wf)?,
+            stages: parse_stages(wf)?,
+        })
+    }
+
+    pub fn to_workflow(&self, id: &str, workspace_id: &str) -> Workflow {
+        Workflow {
+            id: id.to_string(),
+            workspace_id: workspace_id.to_string(),
+            name: self.name.clone(),
+            description: self.description.clone(),
+            variables: serde_json::to_string(&self.variables).unwrap_or_else(|_| "[]".into()),
+            stages: serde_json::to_string(&self.stages).unwrap_or_else(|_| "[]".into()),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+}
+
+pub fn snapshot_of(task: &Task) -> ApiResult<Option<WorkflowSnapshot>> {
+    if task.workflow_id.is_none() {
+        return Ok(None);
+    }
+    let raw = task.workflow_snapshot.trim();
+    if raw.is_empty() || raw == "{}" {
+        return Ok(None);
+    }
+    serde_json::from_str(raw)
+        .map(Some)
+        .map_err(|e| ApiError::bad_request(format!("工作流实例快照损坏：{e}")))
+}
+
 pub fn should_retry_interrupted(stage: &StageSpec, retry_count: i64, stop_reason: &str) -> bool {
     stop_reason == "interrupted" && retry_count < stage.retry_limit()
 }
@@ -206,6 +253,12 @@ pub fn validate(stages: &[StageSpec]) -> Result<(), String> {
                     "逻辑节点「{}」的左侧变量不合法：{}",
                     s.name, condition.left
                 ));
+            }
+            if matches!(
+                condition.op,
+                ConditionOp::And | ConditionOp::Or | ConditionOp::Raw
+            ) {
+                return Err(format!("逻辑节点「{}」暂不支持组合/原始表达式", s.name));
             }
             if !matches!(condition.op, ConditionOp::Exists | ConditionOp::NotExists)
                 && condition
@@ -313,7 +366,7 @@ fn validate_when(expr: &str) -> Result<(), String> {
     Err("跳过条件仅支持 tag:<名称> / var:<变量>=<值> / path:<子串>".into())
 }
 
-fn valid_variable_key(key: &str) -> bool {
+pub(crate) fn valid_variable_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 40
         && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -535,10 +588,39 @@ pub async fn stages_of(
     state: &SharedState,
     task: &Task,
 ) -> ApiResult<Option<(Workflow, Vec<StageSpec>)>> {
+    if let Some(snapshot) = snapshot_of(task)? {
+        let wid = task.workflow_id.clone().unwrap_or_default();
+        return Ok(Some((
+            snapshot.to_workflow(&wid, &task.workspace_id),
+            snapshot.stages,
+        )));
+    }
     let Some(wid) = &task.workflow_id else {
         return Ok(None);
     };
     let wf = load(state, wid).await?;
+    let stages = parse_stages(&wf)?;
+    Ok(Some((wf, stages)))
+}
+
+pub(crate) async fn stages_of_in_tx(
+    tx: &mut SqliteConnection,
+    task: &Task,
+) -> ApiResult<Option<(Workflow, Vec<StageSpec>)>> {
+    if let Some(snapshot) = snapshot_of(task)? {
+        let wid = task.workflow_id.clone().unwrap_or_default();
+        return Ok(Some((
+            snapshot.to_workflow(&wid, &task.workspace_id),
+            snapshot.stages,
+        )));
+    }
+    let Some(wid) = &task.workflow_id else {
+        return Ok(None);
+    };
+    let wf = sqlx::query_as::<_, Workflow>("SELECT * FROM workflows WHERE id = ?")
+        .bind(wid)
+        .fetch_one(&mut *tx)
+        .await?;
     let stages = parse_stages(&wf)?;
     Ok(Some((wf, stages)))
 }
@@ -551,13 +633,30 @@ pub async fn latest_runs(state: &SharedState, task_id: &str) -> ApiResult<HashMa
     .bind(task_id)
     .fetch_all(&state.db)
     .await?;
+    Ok(latest_runs_from_rows(runs))
+}
+
+pub(crate) async fn latest_runs_in_tx(
+    tx: &mut SqliteConnection,
+    task_id: &str,
+) -> ApiResult<HashMap<String, Run>> {
+    let runs = sqlx::query_as::<_, Run>(
+        "SELECT * FROM runs WHERE task_id = ? ORDER BY started_at ASC, rowid ASC",
+    )
+    .bind(task_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok(latest_runs_from_rows(runs))
+}
+
+fn latest_runs_from_rows(runs: Vec<Run>) -> HashMap<String, Run> {
     let mut map = HashMap::new();
     for r in runs {
         if let Some(k) = &r.stage_key {
             map.insert(k.clone(), r);
         }
     }
-    Ok(map)
+    map
 }
 
 pub fn state_of(run: Option<&Run>) -> StageState {
@@ -579,11 +678,29 @@ pub fn normal_deps_done(stage: &StageSpec, latest: &HashMap<String, Run>) -> boo
         .all(|d| state_of(latest.get(d)).ok())
 }
 
+/// 所有上游条件端口都必须选择该节点；条件节点自身也受此约束。
+fn condition_gates_allow(
+    stages: &[StageSpec],
+    stage: &StageSpec,
+    latest: &HashMap<String, Run>,
+) -> bool {
+    stages
+        .iter()
+        .filter(|source| {
+            source.is_condition() && source.cases.values().any(|target| target == &stage.key)
+        })
+        .all(|source| {
+            condition_result_of(source, latest)
+                .map(|result| condition_selects(source, result, &stage.key))
+                .unwrap_or(false)
+        })
+}
+
 /// 依赖已满足且自身尚未开始的节点（按模板顺序）。
 pub fn ready_candidates(stages: &[StageSpec], latest: &HashMap<String, Run>) -> Vec<StageSpec> {
     let mut out = vec![];
     for s in stages {
-        if latest.contains_key(&s.key) {
+        if latest.contains_key(&s.key) || !condition_gates_allow(stages, s, latest) {
             continue;
         }
         if s.is_condition() {
@@ -595,28 +712,7 @@ pub fn ready_candidates(stages: &[StageSpec], latest: &HashMap<String, Run>) -> 
             }
             continue;
         }
-        if !normal_deps_done(s, latest) {
-            continue;
-        }
-        // 来自逻辑分支的目标：只有对应 true/false 分支已求值才放行。
-        let gates: Vec<&StageSpec> = stages
-            .iter()
-            .filter(|source| {
-                source.is_condition() && source.cases.values().any(|target| target == &s.key)
-            })
-            .collect();
-        let mut allowed = true;
-        for source in gates {
-            let Some(result) = condition_result_of(source, latest) else {
-                allowed = false;
-                break;
-            };
-            if !condition_selects(source, result, &s.key) {
-                allowed = false;
-                break;
-            }
-        }
-        if allowed {
+        if normal_deps_done(s, latest) {
             out.push(s.clone());
         }
     }
@@ -775,34 +871,53 @@ pub async fn upstream_for(
     out
 }
 
-/// 由交付图收敛：建 deliveries + 进入审核。
+/// 由交付图收敛：建 deliveries + 进入审核。立即事务保证并发推进只收敛一次。
 async fn finalize(
     state: &SharedState,
     task: &Task,
     wf: &Workflow,
     stages: &[StageSpec],
 ) -> ApiResult<bool> {
-    let latest = latest_runs(state, &task.id).await?;
-    let all_done = stages.iter().all(|s| state_of(latest.get(&s.key)).ok());
-    if !all_done {
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+    let current = domain::load_task_in_tx(&mut tx, &task.id).await?;
+    if current.status != "in_progress" {
         return Ok(false);
     }
+    let Some((_instance, instance_stages)) = stages_of_in_tx(&mut tx, &current).await? else {
+        return Ok(false);
+    };
+    let latest = latest_runs_in_tx(&mut tx, &task.id).await?;
+    if !instance_stages
+        .iter()
+        .all(|s| state_of(latest.get(&s.key)).ok())
+    {
+        return Ok(false);
+    }
+
     let mut main_branch: Option<String> = None;
     let mut has_remote = false;
-    for sink in sinks(stages) {
+    for sink in sinks(&instance_stages) {
         let Some(run) = latest.get(&sink.key) else {
             continue;
         };
         if run.status != "finished" {
             continue;
         }
-        let pid = sink.project_id.clone().or_else(|| task.project_id.clone());
+        let pid = sink
+            .project_id
+            .clone()
+            .or_else(|| current.project_id.clone());
         let Some(pid) = pid else { continue };
         let branch = run.branch.clone();
         if main_branch.is_none() {
             main_branch = branch.clone();
         }
-        let sink_has_remote = if let Ok(p) = projects::load_project(state, &pid).await {
+        let sink_has_remote = if let Ok(p) =
+            sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
+                .bind(&pid)
+                .fetch_one(&mut *tx)
+                .await
+        {
             p.remote_url
                 .as_deref()
                 .map(|r| !r.is_empty())
@@ -814,36 +929,51 @@ async fn finalize(
         sqlx::query(
             "INSERT OR IGNORE INTO deliveries (id, task_id, project_id, node_key, branch, pr_state) VALUES (?,?,?,?,?,?)",
         )
-        .bind(crate::new_id()).bind(&task.id).bind(&pid).bind(&sink.key).bind(&branch)
+        .bind(crate::new_id()).bind(&current.id).bind(&pid).bind(&sink.key).bind(&branch)
         .bind(if sink_has_remote { "open" } else { "local" })
-        .execute(&state.db).await?;
+        .execute(&mut *tx)
+        .await?;
     }
     let pr_state = if has_remote { "open" } else { "local" };
     sqlx::query("UPDATE tasks SET pr_state = ?, branch = COALESCE(branch, ?) WHERE id = ?")
         .bind(pr_state)
         .bind(&main_branch)
-        .bind(&task.id)
-        .execute(&state.db)
+        .bind(&current.id)
+        .execute(&mut *tx)
         .await?;
-    events::append(
-        &state.db,
-        &state.broadcast,
-        &task.id,
-        "workflow.completed",
+    let mut pending_events = vec![
+        events::append_in_tx(
+            &mut tx,
+            &current.id,
+            "workflow.completed",
+            "system",
+            None,
+            json!({ "workflowId": wf.id, "workflowName": wf.name }),
+        )
+        .await?,
+    ];
+    let (_, moved_events) = domain::move_task_in_tx(
+        &mut tx,
+        &current.id,
+        "review",
         "system",
-        None,
-        json!({ "workflowId": wf.id, "workflowName": wf.name }),
+        MoveOpts::default(),
     )
     .await?;
-    domain::move_task(state, &task.id, "review", "system", MoveOpts::default()).await?;
+    pending_events.extend(moved_events);
+    tx.commit().await?;
+    for env in pending_events {
+        events::publish(&state.broadcast, env);
+    }
     workspaces::notify(
         state,
-        &task.workspace_id,
+        &current.workspace_id,
         "review",
-        Some(&task.id),
-        &format!("任务「{}」的工作流已全部完成，等待审核", task.title),
+        Some(&current.id),
+        &format!("任务「{}」的工作流已全部完成，等待审核", current.title),
     )
     .await;
+    let _ = stages;
     Ok(true)
 }
 
@@ -873,7 +1003,8 @@ pub async fn spawn_ready(state: &SharedState, task_id: &str) -> ApiResult<()> {
         if let Some(result) = condition_result {
             let idx = stages.iter().position(|s| s.key == stage.key).unwrap_or(0) as i64;
             let branch = if result { "true" } else { "false" };
-            sqlx::query(
+            let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+            let inserted = sqlx::query(
                 "INSERT INTO runs (id, task_id, agent_id, node_id, stage, stage_key, status, stop_reason, ended_at) \
                  SELECT ?,?,?,?,?,?, 'skipped', ?, ? \
                  WHERE NOT EXISTS (SELECT 1 FROM runs WHERE task_id = ? AND stage_key = ? AND status IN ('running','finished','skipped'))",
@@ -881,10 +1012,14 @@ pub async fn spawn_ready(state: &SharedState, task_id: &str) -> ApiResult<()> {
             .bind(crate::new_id()).bind(&task.id).bind("").bind("local").bind(idx)
             .bind(&stage.key).bind(branch).bind(crate::now())
             .bind(&task.id).bind(&stage.key)
-            .execute(&state.db).await?;
-            events::append(
-                &state.db,
-                &state.broadcast,
+            .execute(&mut *tx)
+            .await?;
+            if inserted.rows_affected() == 0 {
+                tx.rollback().await?;
+                continue;
+            }
+            let condition_event = events::append_in_tx(
+                &mut tx,
                 &task.id,
                 "workflow.condition_evaluated",
                 "system",
@@ -933,9 +1068,11 @@ pub async fn spawn_ready(state: &SharedState, task_id: &str) -> ApiResult<()> {
                 .bind(crate::now())
                 .bind(&task.id)
                 .bind(&key)
-                .execute(&state.db)
+                .execute(&mut *tx)
                 .await?;
             }
+            tx.commit().await?;
+            events::publish(&state.broadcast, condition_event);
             continue;
         }
         if !eval_when(state, &task, &stage, &latest).await {
@@ -970,6 +1107,48 @@ pub async fn spawn_ready(state: &SharedState, task_id: &str) -> ApiResult<()> {
     Ok(())
 }
 
+async fn block_task_for_stage(
+    state: &SharedState,
+    task: &Task,
+    stage: &StageSpec,
+    reason: String,
+) -> ApiResult<()> {
+    events::append(
+        &state.db,
+        &state.broadcast,
+        &task.id,
+        "workflow.stage_failed",
+        "system",
+        None,
+        json!({ "stageKey": stage.key, "stageName": stage.name, "error": reason }),
+    )
+    .await?;
+    cancel_active(state, &task.id, None).await;
+    domain::move_task(
+        state,
+        &task.id,
+        "blocked",
+        "system",
+        MoveOpts {
+            reason: Some(reason.clone()),
+            ..Default::default()
+        },
+    )
+    .await?;
+    workspaces::notify(
+        state,
+        &task.workspace_id,
+        "blocked",
+        Some(&task.id),
+        &format!(
+            "任务「{}」在节点「{}」失败被阻塞：{reason}",
+            task.title, stage.name
+        ),
+    )
+    .await;
+    Ok(())
+}
+
 /// 启动一个节点。返回 false 表示因智能体并发/暂停等暂时不可启动。
 async fn start_stage(
     state: &SharedState,
@@ -982,7 +1161,9 @@ async fn start_stage(
     let agent = match agents::load_agent(state, &stage.agent_id).await {
         Ok(a) => a,
         Err(e) => {
-            tracing::warn!("工作流节点 {} 智能体不可用: {e:#}", stage.key);
+            let reason = format!("智能体不可用：{e:#}");
+            tracing::warn!("工作流节点 {} {reason}", stage.key);
+            block_task_for_stage(state, task, stage, reason).await?;
             return Ok(false);
         }
     };
@@ -1007,7 +1188,15 @@ async fn start_stage(
     }
     let project_id = stage.project_id.clone().or_else(|| task.project_id.clone());
     let project: Option<Project> = match &project_id {
-        Some(pid) => projects::load_project(state, pid).await.ok(),
+        Some(pid) => match projects::load_project(state, pid).await {
+            Ok(project) => Some(project),
+            Err(e) => {
+                let reason = format!("执行项目不可用：{e:#}");
+                tracing::warn!("工作流节点 {} {reason}", stage.key);
+                block_task_for_stage(state, task, stage, reason).await?;
+                return Ok(false);
+            }
+        },
         None => None,
     };
     let node_id = scheduler::pick_node(state, project.as_ref(), &agent).await;
@@ -1018,6 +1207,7 @@ async fn start_stage(
         stage.key
     );
     let run_id = crate::new_id();
+    let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
     let inserted = sqlx::query(
         "INSERT INTO runs (id, task_id, agent_id, node_id, stage, stage_key, project_id, branch, lease_expires_at, status) \
          SELECT ?,?,?,?,?,?,?,?,?, 'running' \
@@ -1026,15 +1216,25 @@ async fn start_stage(
     .bind(&run_id).bind(&task.id).bind(&agent.id).bind(&node_id).bind(idx)
     .bind(&stage.key).bind(&project_id).bind(&branch).bind(gitflow::lease_deadline_secs(120))
     .bind(&task.id).bind(&stage.key)
-    .execute(&state.db).await?;
+    .execute(&mut *tx)
+    .await?;
     if inserted.rows_affected() == 0 {
         return Ok(false);
     }
-    events::append(&state.db, &state.broadcast, &task.id, "run.started", "system", Some(&run_id),
+    let started = events::append_in_tx(
+        &mut tx,
+        &task.id,
+        "run.started",
+        "system",
+        Some(&run_id),
         json!({
             "agentId": agent.id, "agentName": agent.name, "nodeId": node_id,
             "stageKey": stage.key, "stageName": stage.name, "projectId": project_id, "branch": branch,
-        })).await?;
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+    events::publish(&state.broadcast, started);
     let upstream = upstream_for(state, stage, latest).await;
     scheduler::dispatch(state, &run_id, upstream).await;
     Ok(true)
@@ -1288,6 +1488,11 @@ pub async fn skip_stage(state: &SharedState, task: &Task, key: &str, actor: &str
     let Some(stage) = stages.iter().find(|s| s.key == key) else {
         return Err(ApiError::bad_request("节点不存在"));
     };
+    if stage.is_condition() {
+        return Err(ApiError::bad_request(
+            "逻辑节点不能直接跳过，请跳过后续智能体节点",
+        ));
+    }
     if task.status != "in_progress" {
         return Err(ApiError::conflict("仅运行中的工作流可以跳过节点"));
     }
@@ -1327,14 +1532,9 @@ pub(crate) async fn reset_sinks_for_rework_in_tx(
         .bind(task_id)
         .fetch_one(&mut *tx)
         .await?;
-    let Some(wid) = &task.workflow_id else {
+    let Some((_wf, stages)) = stages_of_in_tx(tx, &task).await? else {
         return Ok(None);
     };
-    let wf = sqlx::query_as::<_, Workflow>("SELECT * FROM workflows WHERE id = ?")
-        .bind(wid)
-        .fetch_one(&mut *tx)
-        .await?;
-    let stages = parse_stages(&wf)?;
     let keys: Vec<String> = sinks(&stages).into_iter().map(|s| s.key).collect();
     if keys.is_empty() {
         return Ok(None);
@@ -1496,6 +1696,47 @@ mod tests {
         }
     }
 
+    fn condition(key: &str, true_target: &str, false_target: &str) -> StageSpec {
+        let mut stage = s(key, &[]);
+        stage.kind = StageKind::Condition;
+        stage.agent_id.clear();
+        stage.condition = Some(StageCondition {
+            left: "mode".into(),
+            op: ConditionOp::Eq,
+            right: Some("safe".into()),
+        });
+        stage.cases = HashMap::from([
+            ("true".to_string(), true_target.to_string()),
+            ("false".to_string(), false_target.to_string()),
+        ]);
+        stage
+    }
+
+    fn skipped_condition(key: &str, result: &str) -> Run {
+        Run {
+            id: format!("r-{key}"),
+            task_id: "t".into(),
+            agent_id: String::new(),
+            node_id: "local".into(),
+            stage: 0,
+            stage_key: Some(key.into()),
+            project_id: None,
+            branch: None,
+            head_sha: None,
+            lease_expires_at: None,
+            retry_count: 0,
+            retry_of: None,
+            acp_session_id: None,
+            status: "skipped".into(),
+            stop_reason: Some(result.into()),
+            turn_count: 0,
+            last_event_at: None,
+            usage_tokens: 0,
+            started_at: "1".into(),
+            ended_at: Some("2".into()),
+        }
+    }
+
     #[test]
     fn validate_dag() {
         assert!(validate(&[s("a", &[]), s("b", &["a"])]).is_ok());
@@ -1647,6 +1888,31 @@ mod tests {
         assert!(validate(&[first.clone(), second.clone()]).is_err());
         let stages = vec![first, s("leaf", &["second"])];
         assert!(descendants(&stages, "first").contains("leaf"));
+    }
+
+    #[test]
+    fn nested_condition_target_respects_parent_branch() {
+        let stages = vec![
+            condition("gate-1", "gate-2", "other"),
+            condition("gate-2", "leaf", "other-2"),
+            s("leaf", &[]),
+            s("other", &[]),
+            s("other-2", &[]),
+        ];
+        let mut latest = HashMap::new();
+        latest.insert("gate-1".to_string(), skipped_condition("gate-1", "false"));
+        let ready: Vec<String> = ready_candidates(&stages, &latest)
+            .into_iter()
+            .map(|stage| stage.key)
+            .collect();
+        assert_eq!(ready, vec!["other"]);
+    }
+
+    #[test]
+    fn unsupported_condition_ops_are_rejected() {
+        let mut gate = condition("gate", "yes", "no");
+        gate.condition.as_mut().unwrap().op = ConditionOp::And;
+        assert!(validate(&[gate, s("yes", &[]), s("no", &[])]).is_err());
     }
 
     #[test]

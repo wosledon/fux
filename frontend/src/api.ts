@@ -143,6 +143,7 @@ export interface Task {
   prState?: string
   mergeCommit?: string
   workflowInputs: string
+  workflowSnapshot?: string
   retryCount: number
   version: number
   createdBy?: string
@@ -164,6 +165,21 @@ export interface TaskType {
   contentTemplate: string
   variablesSchema: string
   defaults: string
+}
+export interface TaskTypeVariable {
+  name: string
+  label?: string
+  description?: string
+  required?: boolean
+  default?: any
+  options?: string[]
+}
+export interface TaskTypeDefaults {
+  projectId?: string
+  priority?: number
+  tags?: string[]
+  assigneeAgentId?: string
+  laneId?: string
 }
 export interface CliEntry {
   id: string

@@ -2,7 +2,7 @@
 
 本文只写「怎么跑、怎么加」；功能需求见 [PRD.md](PRD.md)，命令速查见 [AGENTS.md](../AGENTS.md)。
 
-## 现有测试（共 43 个：23 单元 + 20 集成）
+## 现有测试（共 54 个：28 单元 + 26 集成）
 
 | 位置                       | 名称                                             | 覆盖                                                                                 |
 | -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
@@ -19,14 +19,22 @@
 | `tests/api.rs`             | `concurrent_transitions_respect_expected_version` | 并发状态转移同一版本只能成功一次                                                   |
 | `tests/api.rs`             | `copilot_github_config_import_and_runtime_injection` | Copilot instructions/agents/skills 导入、RBAC、覆盖策略与运行时指令注入             |
 | `tests/api.rs`             | `qwen_cli_is_seeded_with_acp_args`                  | Qwen Code 默认 CLI 条目、`qwen --acp` 参数与探测结果                              |
+| `tests/api.rs`             | `workflow_instance_keeps_snapshot_after_template_edit_and_delete` | 模板编辑/删除不改变已发起工作流实例                                  |
+| `tests/api.rs`             | `condition_stage_cannot_be_manually_skipped`       | 条件节点禁止人工跳过，避免下游永久等待                                          |
+| `tests/api.rs`             | `concurrent_workflow_finalize_is_idempotent`        | 并发推进只生成一次 workflow.completed 并收敛到 review                            |
+| `tests/api.rs`             | `task_type_defaults_and_variables_drive_instantiation` | 任务模板必填/选项/未知变量校验与默认项目、优先级、标签、指派、泳道实例化          |
+| `tests/api.rs`             | `save_task_as_type_preserves_content_and_defaults`  | 从现有任务另存为任务类型并保留内容与默认属性                                      |
+| `tests/api.rs`             | `workflow_run_applies_task_type_template`           | 工作流发起叠加任务类型模板、变量与默认执行上下文                                  |
 | `src/server/domain.rs`     | `transition_table` / `user_permissions`          | T1–T11 合法性与用户子集                                                             |
 | `src/server/workflow.rs`   | `validate_dag` / `readiness_and_sinks`            | DAG 校验、就绪判定、汇点与下游集                                                   |
-| `src/server/workflow.rs`   | `condition_*`                                     | 条件分支真实结果门控、cases 边环检测与返工下游                                     |
+| `src/server/workflow.rs`   | `condition_*`                                     | 条件分支真实结果门控、嵌套条件、cases 边环检测与返工下游                           |
 | `src/acp.rs`               | 单元测试                                         | ACP 配置项/模型目录、Qwen model 与 thought_level 识别                              |
 | `src/runner.rs`            | `qwen_effort_uses_reasoning_effort_flag`         | Qwen 1.0 推理强度通过 `--reasoning-effort` 启动参数注入                            |
+| `src/server/api/task_types.rs` | `task_types::tests`                           | 模板变量必填/选项/未知键校验与安全单次渲染                                        |
 | `src/git.rs`               | 单元测试                                         | PR/MR 链接推导、相对路径 worktree                                                  |
 | `src/server/secrets.rs`    | `roundtrip`                                      | AES-256-GCM 加解密                                                                 |
 | `src/server/gitflow.rs`    | `summary_truncation_keeps_utf8_boundaries`        | 中文摘要按 UTF-8 边界截断                                                          |
+| `src/cmd/fux-runtime.rs`   | `runtime_config_round_trip`                      | 配对配置持久化与 `fux-runtime run` 重连前加载                                       |
 | `src/cmd/fux_mcp_tools.rs` | `exposes_workspace_management_tools`             | 内置 MCP 工具清单、必选工具与重名检查                                              |
 | `src/server/gitflow.rs`    | `finish_run_ignores_deleted_run`                 | 任务删除后迟到的 Run 结束回调被忽略                                                |
 

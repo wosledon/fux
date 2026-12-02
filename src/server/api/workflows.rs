@@ -1,5 +1,6 @@
 //! 工作流模板：CRUD 与「一句话发起」（生成待办任务，由 DAG 引擎推进）。
 use crate::server::SharedState;
+use crate::server::api::task_types;
 use crate::server::auth::{AuthUser, require};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::events;
@@ -8,6 +9,7 @@ use crate::server::workflow::{self, StageSpec, WorkflowVariable};
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashSet;
 
 async fn load(state: &SharedState, id: &str) -> ApiResult<Workflow> {
     Ok(
@@ -171,7 +173,7 @@ async fn delete(
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RunReq {
-    title: String,
+    title: Option<String>,
     content: Option<String>,
     project_id: Option<String>,
     type_id: Option<String>,
@@ -190,9 +192,6 @@ async fn run(
     let id = path.into_inner();
     let wf = load(&state, &id).await?;
     require(&state.db, &wf.workspace_id, &user.id, "member").await?;
-    if body.title.trim().is_empty() {
-        return Err(ApiError::bad_request("标题不能为空"));
-    }
     let stages: Vec<StageSpec> = workflow::parse_stages(&wf)?;
     if stages.is_empty() {
         return Err(ApiError::bad_request("工作流没有节点"));
@@ -207,9 +206,73 @@ async fn run(
     .bind(&board_id)
     .fetch_optional(&state.db)
     .await?;
+    let provided = match body.variables.as_ref() {
+        None => serde_json::Map::new(),
+        Some(serde_json::Value::Object(map)) => map.clone(),
+        Some(_) => return Err(ApiError::bad_request("工作流变量必须是对象")),
+    };
+    let variable_specs = workflow::parse_variables(&wf)?;
+    let workflow_keys: HashSet<&str> = variable_specs
+        .iter()
+        .map(|variable| variable.key.as_str())
+        .collect();
+    let mut allowed_keys: HashSet<String> =
+        workflow_keys.iter().map(|key| (*key).to_string()).collect();
+    let workflow_provided: serde_json::Map<String, serde_json::Value> = provided
+        .iter()
+        .filter(|(key, _)| workflow_keys.contains(key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let inputs = workflow::resolve_inputs(
+        &variable_specs,
+        Some(&serde_json::Value::Object(workflow_provided)),
+    )?;
+
+    let (mut render_vars, type_defaults, type_title, type_content) = match &body.type_id {
+        Some(type_id) => {
+            let task_type = task_types::load(&state, type_id).await?;
+            if task_type.workspace_id != wf.workspace_id {
+                return Err(ApiError::bad_request("任务类型不属于当前工作区"));
+            }
+            let type_variables = task_types::parse_variables_schema(&task_type)?;
+            let type_keys: HashSet<&str> = type_variables
+                .iter()
+                .map(|variable| variable.name.as_str())
+                .collect();
+            allowed_keys.extend(type_keys.iter().map(|key| (*key).to_string()));
+            let type_provided: serde_json::Map<String, serde_json::Value> = provided
+                .iter()
+                .filter(|(key, _)| type_keys.contains(key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            let resolved = task_types::resolve_variables(
+                &type_variables,
+                Some(&serde_json::Value::Object(type_provided)),
+            )?;
+            let defaults = task_types::parse_defaults(&task_type)?;
+            let (title, content) = task_types::render_task_type(&task_type, &resolved)?;
+            (resolved, defaults, Some(title), Some(content))
+        }
+        None => (
+            serde_json::Map::new(),
+            task_types::TaskTypeDefaults::default(),
+            None,
+            None,
+        ),
+    };
+    for key in provided.keys() {
+        if !allowed_keys.contains(key) {
+            return Err(ApiError::bad_request(format!(
+                "未知的工作流/任务模板变量：{key}"
+            )));
+        }
+    }
+    render_vars.extend(inputs.clone());
+
     let project_id = body
         .project_id
         .clone()
+        .or(type_defaults.project_id)
         .or_else(|| stages[0].project_id.clone());
     if let Some(pid) = &project_id {
         let n: i64 =
@@ -222,20 +285,33 @@ async fn run(
             return Err(ApiError::bad_request("主项目不属于该工作区"));
         }
     }
-    let variable_specs = workflow::parse_variables(&wf)?;
-    let inputs = workflow::resolve_inputs(&variable_specs, body.variables.as_ref())?;
-    let title = workflow::render_template(body.title.trim(), &inputs);
+    let snapshot = workflow::WorkflowSnapshot {
+        name: wf.name.clone(),
+        description: wf.description.clone(),
+        variables: variable_specs,
+        stages: stages.clone(),
+    };
+    let snapshot_json = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".into());
+    let title_source = body
+        .title
+        .clone()
+        .filter(|title| !title.trim().is_empty())
+        .or(type_title)
+        .ok_or_else(|| ApiError::bad_request("标题不能为空"))?;
+    let title = workflow::render_template(title_source.trim(), &render_vars);
     if title.trim().is_empty() {
         return Err(ApiError::bad_request("标题不能为空"));
     }
-    let content = workflow::render_template(&body.content.clone().unwrap_or_default(), &inputs);
-    let tags: Vec<String> = body
-        .tags
-        .clone()
-        .unwrap_or_default()
-        .iter()
-        .map(|tag| workflow::render_template(tag, &inputs))
-        .collect();
+    let content_source = body.content.clone().or(type_content).unwrap_or_default();
+    let content = workflow::render_template(&content_source, &render_vars);
+    let mut tags = Vec::new();
+    for tag in type_defaults.tags.iter().chain(body.tags.iter().flatten()) {
+        let tag = workflow::render_template(tag, &render_vars);
+        if !tag.trim().is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
+        }
+    }
+    let priority = body.priority.or(type_defaults.priority).unwrap_or(0);
     crate::server::api::tasks::validate_task_refs(
         &state,
         &wf.workspace_id,
@@ -248,13 +324,14 @@ async fn run(
     .await?;
     let task_id = crate::new_id();
     sqlx::query(
-        "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, workflow_id, workflow_inputs, title, content, status, lane_id, priority, tags, created_by) VALUES (?,?,?,?,?,?,?,?,?, 'ready', ?,?,?,?)",
+        "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, workflow_id, workflow_inputs, workflow_snapshot, title, content, status, lane_id, priority, tags, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,'ready',?,?,?,?)",
     )
     .bind(&task_id).bind(&board_id).bind(&wf.workspace_id).bind(&body.type_id)
     .bind(&project_id).bind(&wf.id)
     .bind(serde_json::to_string(&inputs).unwrap_or_else(|_| "{}".into()))
+    .bind(snapshot_json)
     .bind(title).bind(content)
-    .bind(lane.map(|l| l.id)).bind(body.priority.unwrap_or(0))
+    .bind(lane.map(|l| l.id)).bind(priority)
     .bind(serde_json::to_string(&tags).unwrap_or_else(|_| "[]".into()))
     .bind(&user.id)
     .execute(&state.db).await?;
@@ -280,7 +357,7 @@ async fn run(
             "workflowId": wf.id,
             "workflowName": wf.name,
             "stages": stages.len(),
-            "variableKeys": inputs.keys().cloned().collect::<Vec<_>>()
+            "variableKeys": render_vars.keys().cloned().collect::<Vec<_>>()
         }),
     )
     .await?;

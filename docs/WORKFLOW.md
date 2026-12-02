@@ -18,7 +18,7 @@
 节点有两类：
 
 - `agent`：绑定智能体与项目，实际创建 Run 执行。
-- `condition`：不绑定智能体、不创建 Run；读取任务发起变量并写求值事件，只放行命中分支。
+- `condition`：不绑定智能体；读取任务发起变量，写入 `skipped` Run 与求值事件，只放行命中分支。
 
 ### 1.2 节点 `StageSpec`
 
@@ -48,7 +48,11 @@
 5. 发起变量 key 唯一、仅含字母/数字/下划线且不能以数字开头；选项型变量的默认值必须属于选项。
 6. `condition` 节点必须配置 `condition`；其 `cases` 仅允许 `true` / `false` 端口，目标必须存在且不能指向自身。`agent` 节点必须绑定智能体。
 
-### 1.3 `runs`（节点执行实例）
+### 1.3 `tasks.workflow_snapshot`（实例快照）
+
+发起任务时保存 `{ name, description, variables, stages }` JSON。运行中的任务、任务详情、返工与收敛只读取快照；模板编辑/删除不影响已有实例。旧任务快照为空时回退读取当前模板。
+
+### 1.4 `runs`（节点执行实例）
 
 在 0001 基础上新增：
 
@@ -78,7 +82,7 @@
 
 ### 2.1 状态来源
 
-节点状态**不落表**，由 `runs` 派生：取 `task_id + stage_key` 的**最新一条** run（按 `started_at DESC`）：
+节点状态**不落表**，由 `runs` 派生：取 `task_id + stage_key` 的**最新一条** run（按 `started_at DESC, rowid DESC`）：
 
 | 最新 run                      | 节点状态                       |
 | ----------------------------- | ------------------------------ |
@@ -105,7 +109,7 @@ for 节点 in 模板顺序:
 ```
 
 - **并行度由 DAG 结构决定**：同一时刻可运行的节点全部派发，没有并行配置项。
-- **条件节点**：`kind=condition` 不启动 Run，依据本次任务 `workflow_inputs` 求值后写 `workflow.condition_evaluated`，并只放行 `cases.true` 或 `cases.false` 指向的目标。未连接的分支保持普通 DAG 依赖语义。
+- **条件节点**：`kind=condition` 依据本次任务 `workflow_inputs` 求值，原子写入 `skipped` Run、`workflow.condition_evaluated` 与未命中分支的独占下游跳过状态。条件节点自身作为其他条件分支目标时，同样必须先通过上游端口门控。
 - 触发时机：任务认领后、任一 run 结束后、`skip` / `rewind` 后、以及每 2s 的 `workflow_tick` 兜底（只处理 `in_progress` 且 `workflow_id IS NOT NULL` 的任务）。
 - 唯一的并发限制来自执行侧：每个智能体的 `agents.max_concurrent`（按 `runs.status='running'` 计数）。
 
@@ -123,7 +127,7 @@ for 节点 in 模板顺序:
 1. 计算图的**汇点**（无下游的节点）。每个汇点按 `project_id`（空则任务主项目）生成一条 `deliveries`（取该汇点最新 succeeded run 的 `branch`）。
 2. 同项目多个汇点 → 多条交付。
 3. `pr_state`：任一交付的 project 有 remote → `open`，否则 `local`；任务 `branch` 写主项目汇点的分支（兼容旧 UI）。
-4. `move_task(review)`，事件 `workflow.completed`。
+4. 在 `BEGIN IMMEDIATE` 事务内再次检查任务仍为 `in_progress`，写交付、`workflow.completed` 与 `move_task(review)`；并发推进只收敛一次。
 
 ### 2.5 返工、跳过与解除阻塞
 
@@ -132,10 +136,10 @@ for 节点 in 模板顺序:
 | 审核驳回（review → ready）               | 删除**汇点节点**的 runs 与 deliveries（上游保留），重跑只覆盖最终交付；事件 `workflow.rework_reset`    |
 | 已完成返工（done → ready，评论触发）     | 同上，重置汇点节点                                                                                     |
 | 从节点 N 返工（blocked / review / done） | 取消运行中的 Run，删除 N 及其下游的 runs 与 deliveries；事件 `workflow.rewound`，任务回 ready          |
-| 人工跳过（in_progress）                  | 取消该节点运行中的 Run，写入一条 `skipped` run（覆盖旧 Run），继续推进下游                             |
+| 人工跳过（in_progress）                  | 仅智能体节点可跳过：取消运行中的 Run，写入 `skipped` run 并推进下游；条件节点不可直接跳过       |
 | 解除阻塞（blocked → ready/in_progress）  | 删除 `failed` / `cancelled` 的 runs（保留成功节点），使失败节点可重新派发；事件 `workflow.retry_reset` |
 
-> 所有删除都保留 `task_events` 历史；节点状态始终以「最新 Run」为准。
+> 所有删除都保留 `task_events` 历史；节点状态始终以「最新 Run」为准。节点引用的智能体或项目永久缺失时，任务明确阻塞并记录原因，不会无限停留在 `in_progress`。
 
 ## 3. 发起变量
 
@@ -232,7 +236,7 @@ for 节点 in 模板顺序:
 - **任务详情**：有 `workflowId` 时多一个「流程」页签：
   - 按层展示节点（依赖 → 下游），每节点 chip：`pending / running / succeeded / failed / skipped`；
   - 显示智能体、项目、轮次、耗时、`headSha`；
-  - 操作：`从该节点返工`、`跳过`（admin）。
+  - 操作：`从该节点返工`、`跳过`（仅智能体节点，admin）；条件节点显示判断式与 TRUE/FALSE 去向。
 - **审核侧栏**：按项目列出 `deliveries`（分支、PR 链接输入、状态、检测合并）；全部 merged 才启用「批准交付」。
 - 删除团队页与所有 team 引用。
 
@@ -242,5 +246,6 @@ for 节点 in 模板顺序:
 - `0003_workflows.sql`：建 `workflows` / `deliveries`；`tasks.workflow_id`；`runs` 新增 `project_id/branch/head_sha/stage_key/lease_expires_at`。
 - `0004_drop_max_parallel.sql`：删除 `workflows.max_parallel`（并行度改由 DAG 结构决定）。
 - `0006_workflow_inputs.sql`：新增 `workflows.variables` 与 `tasks.workflow_inputs`，支持参数化发起。
+- `0009_workflow_snapshots.sql`：新增 `tasks.workflow_snapshot`，固定工作流实例定义。
 - 非工作流任务完全走原路径：单 Run、任务级租约、`tasks.pr_url` 交付字段保持不变。
 - 工作流任务的 `tasks.branch` 仅用于主项目汇点展示；真实分支在 `runs.branch` 与 `deliveries.branch`。

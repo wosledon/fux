@@ -198,9 +198,16 @@ export default function WorkflowCanvas({
     onSelect(key)
   }
 
-  const edges: { from: string; to: string }[] = []
-  for (const s of stages)
+  const edges: { from: string; to: string; branch?: 'true' | 'false' }[] = []
+  for (const s of stages) {
     for (const d of s.dependsOn) if (positions.has(d)) edges.push({ from: d, to: s.key })
+    if (s.kind === 'condition') {
+      for (const branch of ['true', 'false'] as const) {
+        const target = s.cases?.[branch]
+        if (target && positions.has(target)) edges.push({ from: s.key, to: target, branch })
+      }
+    }
+  }
 
   return (
     <Box
@@ -308,13 +315,17 @@ export default function WorkflowCanvas({
               const d = `M ${x1} ${y1} C ${x1 + mid} ${y1}, ${x2 - mid} ${y2}, ${x2} ${y2}`
               const st = statusOf?.(e.to)
               const color =
-                st === 'succeeded' || st === 'finished'
+                e.branch === 'true'
                   ? theme.palette.success.main
-                  : st === 'running'
-                    ? theme.palette.primary.main
-                    : st === 'failed' || st === 'cancelled'
-                      ? theme.palette.error.main
-                      : theme.palette.text.secondary
+                  : e.branch === 'false'
+                    ? theme.palette.error.main
+                    : st === 'succeeded' || st === 'finished'
+                      ? theme.palette.success.main
+                      : st === 'running'
+                        ? theme.palette.primary.main
+                        : st === 'failed' || st === 'cancelled'
+                          ? theme.palette.error.main
+                          : theme.palette.text.secondary
               return (
                 <g key={i}>
                   <path
@@ -338,16 +349,23 @@ export default function WorkflowCanvas({
                       onClick={(ev) => {
                         ev.stopPropagation()
                         onChange(
-                          stages.map((x) =>
-                            x.key === e.to
+                          stages.map((x) => {
+                            if (e.branch) {
+                              if (x.key !== e.from) return x
+                              const cases = { ...(x.cases || {}) }
+                              delete cases[e.branch]
+                              return { ...x, cases }
+                            }
+                            return x.key === e.to
                               ? { ...x, dependsOn: x.dependsOn.filter((dep) => dep !== e.from) }
-                              : x,
-                          ),
+                              : x
+                          }),
                         )
                       }}
                     >
                       <title>
-                        点击删除依赖 {e.from} → {e.to}
+                        点击删除{e.branch ? ` ${e.branch.toUpperCase()} 分支` : '依赖'} {e.from} →{' '}
+                        {e.to}
                       </title>
                     </path>
                   )}

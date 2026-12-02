@@ -111,6 +111,7 @@ pub struct Task {
     pub assignee_agent_id: Option<String>,
     pub workflow_id: Option<String>,
     pub workflow_inputs: String,
+    pub workflow_snapshot: String,
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     pub pr_state: Option<String>,

@@ -8,7 +8,7 @@
 cargo build            # 产出 fux / fux-runtime / fux-mock-agent / fux-mcp
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test             # 43 个测试（22 lib + 1 fux-mcp + 20 集成）；e2e 需要 git 在 PATH，且会真实拉起 mock agent 子进程
+cargo test             # 54 个测试（26 lib + 1 fux-runtime + 1 fux-mcp + 26 集成）；e2e 需要 git 在 PATH，且会真实拉起 mock agent 子进程
 cargo test --test api e2e_mock_agent_delivery -- --nocapture   # 只跑一个集成测试
 cargo test --lib transition_table                              # 只跑 lib 单测
 cd frontend; npm run lint          # ESLint

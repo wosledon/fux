@@ -90,16 +90,22 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 ### 多节点
 
 1. 「节点」页生成配对码（24h 一次性）
-2. 另一台机器：`fux-runtime join http://<控制面>:8080 --code <配对码>`
-3. 节点页批准 → 上线；调度按「项目本地性 → CLI 能力 → 负载」亲和分发
-4. 节点失联 → 租约过期任务自动回收（重试≤3 后阻塞）
+2. 在另一台机器安装独立 runtime：
+   - Windows：`irm https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.ps1 | iex`
+   - macOS / Linux：`curl -fsSL https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.sh | bash`
+   - 也可从 [Releases](https://github.com/wosledon/fux/releases/latest) 手动下载对应平台的压缩包
+3. 执行 `fux-runtime join http://<控制面>:8080 --code <配对码>`；重启时使用 `fux-runtime run`
+4. 节点页批准 → 上线；调度按「项目本地性 → CLI 能力 → 负载」亲和分发
+5. 节点失联 → 租约过期任务自动回收（重试≤3 后阻塞）
+
+安装目录、升级与服务化配置见 [`docs/RUNTIME.md`](docs/RUNTIME.md)。
 
 ## 测试
 
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test    # 43/43：状态机/RBAC/工作流/条件分支/并发/隔离/Copilot 导入/Qwen CLI/mock 端到端/质量阀
+cargo test    # 54/54：状态机/RBAC/工作流/实例快照/条件分支/并发收敛/任务模板/runtime 重连配置/Copilot 导入/Qwen CLI/mock 端到端/质量阀
 cd frontend; npm run lint
 cd frontend; npm run format:check
 cd frontend; npm run build   # tsc + vite
@@ -110,7 +116,8 @@ cd frontend; npm run build   # tsc + vite
 - **状态机**（`server/domain.rs`）：T1–T11 显式转移表，非法转移 409；用户/智能体/系统权限分离；乐观锁防并发冲突
 - **事件溯源**：`task_events` 单调 seq，SSE `Last-Event-ID` 续传；时间线=事件投影
 - **认领租约**：原子 UPDATE 认领，10s 心跳/30s 租约，过期回收
-- **工作流**：`workflows` 模板（发起变量 + 智能体/逻辑节点 DAG + 节点级重试）+ `runs` 节点实例，依赖满足即并行；任务即流程实例，看板卡片显示工作流，详情可看每个节点的状态与过程
+- **工作流**：`workflows` 模板（发起变量 + 智能体/逻辑节点 DAG + 节点级重试）+ `runs` 节点实例，依赖满足即并行；发起时保存实例快照，模板后续编辑/删除不影响运行中的任务；看板卡片显示工作流，详情可看每个节点的状态与过程
+- **任务模板**：结构化变量与默认项目/优先级/标签/指派/入口泳道，建卡与工作流发起均可复用，支持从任务另存为类型
 - **Copilot 兼容**：项目页可导入 `.github` 的 instructions、agents 与 skills；非 Copilot CLI 自动注入项目指令，Copilot CLI 使用原生 `.github` 读取
 - **质量阀**（`server/watchdog.rs`）：连续 10 次相同工具调用→熔断不重试；静默 240s→熔断；中断→自动重试≤2；200 轮/60min 硬上限
 - **评论语义**：进行中→引导注入；已完成→返工；已阻塞→解答自动解除；审核中→评审意见
