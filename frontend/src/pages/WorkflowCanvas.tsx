@@ -1,19 +1,75 @@
 import { useMemo, useRef, useState } from 'react'
 import { Box, Button, Chip, Paper, Stack, Typography } from '@mui/material'
-import { useTheme } from '@mui/material/styles'
+import { alpha, useTheme } from '@mui/material/styles'
 import AddIcon from '@mui/icons-material/Add'
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
 import LinkIcon from '@mui/icons-material/Link'
-import type { Agent, Project, WorkflowStage } from '../api'
+import ViewWeekIcon from '@mui/icons-material/ViewWeek'
+import type { Agent, Project, Workflow, WorkflowLane, WorkflowStage } from '../api'
 import { MONO_FONT } from '../theme'
+import { SubworkflowBody, snapshotOfStage } from './WorkflowPreview'
 
 export const NODE_W = 216
 export const NODE_H = 124
 /** 只读状态卡还需要展示运行元信息，略高一些。 */
 export const NODE_H_STATUS = 116
+export const LANE_LABEL_WIDTH = 128
+export const LANE_GAP = 24
+export const LANE_MIN_HEIGHT = 220
 const GAP_X = 96
 const GAP_Y = 40
+
+export function stageSize(stage: WorkflowStage) {
+  if (stage.kind === 'workflow') {
+    return stage.expanded ? { width: 520, height: 380 } : { width: 300, height: 190 }
+  }
+  return { width: NODE_W, height: NODE_H }
+}
+
+function dependencyLevels(stages: WorkflowStage[]) {
+  const incoming = new Map<string, string[]>()
+  stages.forEach((stage) => incoming.set(stage.key, []))
+  for (const stage of stages) {
+    for (const dependency of stage.dependsOn) incoming.get(stage.key)?.push(dependency)
+    if (stage.kind === 'condition') {
+      for (const target of Object.values(stage.cases || {})) {
+        incoming.get(target)?.push(stage.key)
+      }
+    }
+  }
+  const memo = new Map<string, number>()
+  const levelOf = (key: string, depth = 0): number => {
+    const cached = memo.get(key)
+    if (cached !== undefined) return cached
+    if (depth > 50) return 0
+    const parents = incoming.get(key) || []
+    let level = 0
+    for (const parent of parents) level = Math.max(level, levelOf(parent, depth + 1) + 1)
+    memo.set(key, level)
+    return level
+  }
+  return new Map(stages.map((stage) => [stage.key, levelOf(stage.key)]))
+}
+
+export function laneLayout(lanes: WorkflowLane[], stages: WorkflowStage[]) {
+  let top = 48
+  const levels = dependencyLevels(stages)
+  return lanes.map((lane) => {
+    const laneStages = stages.filter((stage) => stage.laneId === lane.id)
+    const levelHeights = new Map<number, number>()
+    for (const stage of laneStages) {
+      const level = levels.get(stage.key) || 0
+      const previous = levelHeights.get(level)
+      levelHeights.set(level, (previous || 0) + stageSize(stage).height + (previous ? 32 : 0))
+    }
+    const requiredHeight = Math.max(0, ...levelHeights.values()) + 96
+    const height = Math.max(LANE_MIN_HEIGHT, requiredHeight)
+    const layout = { ...lane, top, height }
+    top += height + LANE_GAP
+    return layout
+  })
+}
 
 export function stagePos(s: WorkflowStage, index: number): { x: number; y: number } {
   return {
@@ -129,14 +185,16 @@ function roundedPolyline(points: Point[], radius = 12) {
 export function portEdgeGeometry(
   a: { x: number; y: number },
   b: { x: number; y: number },
-  nodeW = NODE_W,
-  nodeH = NODE_H,
+  aSize = { width: NODE_W, height: NODE_H },
+  bSize = { width: NODE_W, height: NODE_H },
   fromOffsetY = 0,
 ) {
+  const nodeW = aSize.width
+  const nodeH = aSize.height
   const x1 = a.x + nodeW
   const y1 = a.y + nodeH / 2 + fromOffsetY
   const x2 = b.x
-  const y2 = b.y + nodeH / 2
+  const y2 = b.y + bSize.height / 2
 
   if (x2 >= x1 + 16) {
     const midX = (x1 + x2) / 2
@@ -159,9 +217,9 @@ export function portEdgeGeometry(
   }
 
   const lead = 36
-  const targetCenterX = b.x + nodeW / 2
+  const targetCenterX = b.x + bSize.width / 2
   const sourceBottom = a.y + nodeH
-  const targetBottom = b.y + nodeH
+  const targetBottom = b.y + bSize.height
 
   if (b.y >= sourceBottom + 48) {
     const detourY = (sourceBottom + b.y) / 2
@@ -222,36 +280,45 @@ export function normalizeStages(stages: WorkflowStage[]): WorkflowStage[] {
 }
 
 /** 按依赖层级自动布局。 */
-export function autoLayout(stages: WorkflowStage[]): WorkflowStage[] {
-  const incoming = new Map<string, string[]>()
-  stages.forEach((s) => incoming.set(s.key, []))
-  for (const s of stages) {
-    for (const dep of s.dependsOn) incoming.get(s.key)?.push(dep)
-    if (s.kind === 'condition') {
-      for (const target of Object.values(s.cases || {})) {
-        incoming.get(target)?.push(s.key)
-      }
-    }
-  }
+export function autoLayout(stages: WorkflowStage[], lanes: WorkflowLane[] = []): WorkflowStage[] {
+  const levels = dependencyLevels(stages)
 
-  const memo = new Map<string, number>()
-  const levelOf = (key: string, depth = 0): number => {
-    const cached = memo.get(key)
-    if (cached !== undefined) return cached
-    if (depth > 50) return 0
-    const parents = incoming.get(key) || []
-    let level = 0
-    for (const parent of parents) level = Math.max(level, levelOf(parent, depth + 1) + 1)
-    memo.set(key, level)
-    return level
+  if (lanes.length > 0) {
+    const layout = laneLayout(lanes, stages)
+    const rowOffsets = new Map<string, number>()
+    const levelWidths = new Map<number, number>()
+    for (const stage of stages) {
+      const level = levels.get(stage.key) || 0
+      levelWidths.set(level, Math.max(levelWidths.get(level) || 0, stageSize(stage).width))
+    }
+    const levelOffsets = new Map<number, number>()
+    let offset = LANE_LABEL_WIDTH + 24
+    for (let level = 0; level <= Math.max(...levelWidths.keys()); level++) {
+      levelOffsets.set(level, offset)
+      offset += (levelWidths.get(level) || NODE_W) + 96
+    }
+    return stages.map((stage) => {
+      const lane = layout.find((candidate) => candidate.id === stage.laneId) || layout[0]
+      const level = levels.get(stage.key) || 0
+      const size = stageSize(stage)
+      const rowKey = `${lane.id}:${level}`
+      const y = rowOffsets.get(rowKey) ?? lane.top + 48
+      rowOffsets.set(rowKey, y + size.height + 32)
+      return {
+        ...stage,
+        laneId: stage.laneId || lane.id,
+        x: levelOffsets.get(level) || LANE_LABEL_WIDTH + 24,
+        y,
+      }
+    })
   }
 
   const counters = new Map<number, number>()
-  return stages.map((s) => {
-    const lv = levelOf(s.key)
-    const idx = counters.get(lv) || 0
-    counters.set(lv, idx + 1)
-    return { ...s, x: 48 + lv * (NODE_W + GAP_X), y: 48 + idx * (NODE_H + GAP_Y) }
+  return stages.map((stage) => {
+    const level = levels.get(stage.key) || 0
+    const index = counters.get(level) || 0
+    counters.set(level, index + 1)
+    return { ...stage, x: 48 + level * (NODE_W + GAP_X), y: 48 + index * (NODE_H + GAP_Y) }
   })
 }
 
@@ -279,6 +346,8 @@ export function reaches(
 
 type Props = {
   stages: WorkflowStage[]
+  lanes?: WorkflowLane[]
+  workflows?: Workflow[]
   agents: Agent[]
   projects: Project[]
   selected: string | null
@@ -292,6 +361,8 @@ type Props = {
 
 export default function WorkflowCanvas({
   stages,
+  lanes = [],
+  workflows = [],
   agents,
   projects,
   selected,
@@ -303,6 +374,9 @@ export default function WorkflowCanvas({
 }: Props) {
   const theme = useTheme()
   const nodeH = readonly ? NODE_H_STATUS : NODE_H
+  const sizeOf = (stage: WorkflowStage) =>
+    stage.kind === 'workflow' ? stageSize(stage) : { width: NODE_W, height: nodeH }
+  const laneBands = useMemo(() => laneLayout(lanes, stages), [lanes, stages])
   const canvasRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ key: string; dx: number; dy: number } | null>(null)
   const [connectMode, setConnectMode] = useState(false)
@@ -316,10 +390,20 @@ export default function WorkflowCanvas({
     return map
   }, [stages])
 
-  const maxX = Math.max(760, ...stages.map((s) => (positions.get(s.key)?.x || 0) + NODE_W + 80))
+  const maxX = Math.max(
+    760,
+    ...stages.map((stage) => {
+      const position = positions.get(stage.key) || { x: 0, y: 0 }
+      return position.x + sizeOf(stage).width + 80
+    }),
+  )
   const maxY = Math.max(
     readonly ? 240 : 460,
-    ...stages.map((s) => (positions.get(s.key)?.y || 0) + nodeH + 80),
+    ...stages.map((stage) => {
+      const position = positions.get(stage.key) || { x: 0, y: 0 }
+      return position.y + sizeOf(stage).height + 80
+    }),
+    ...laneBands.map((band) => band.top + band.height + 80),
   )
 
   const point = (e: React.PointerEvent): { x: number; y: number } => {
@@ -493,6 +577,41 @@ export default function WorkflowCanvas({
         }}
       >
         <Box sx={{ position: 'relative', width: maxX, height: maxY }}>
+          {laneBands.map((band, index) => (
+            <Box
+              key={band.id}
+              sx={{
+                position: 'absolute',
+                left: 0,
+                top: band.top,
+                width: maxX,
+                height: band.height,
+                border: '1px solid',
+                borderColor: 'divider',
+                bgcolor: alpha(theme.palette.primary.main, index % 2 === 0 ? 0.025 : 0.01),
+                pointerEvents: 'none',
+              }}
+            >
+              <Stack
+                direction="row"
+                spacing={0.75}
+                alignItems="center"
+                sx={{ position: 'absolute', left: 16, top: 14, width: LANE_LABEL_WIDTH - 24 }}
+              >
+                <ViewWeekIcon sx={{ fontSize: 15, color: 'text.secondary' }} />
+                <Typography variant="body2" fontWeight={700} noWrap sx={{ flexGrow: 1 }}>
+                  {band.name}
+                </Typography>
+              </Stack>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ position: 'absolute', left: 16, top: 38 }}
+              >
+                {stages.filter((stage) => stage.laneId === band.id).length} 个节点
+              </Typography>
+            </Box>
+          ))}
           <svg
             width={maxX}
             height={maxY}
@@ -514,7 +633,9 @@ export default function WorkflowCanvas({
             {edges.map((e, i) => {
               const a = positions.get(e.from)!
               const b = positions.get(e.to)!
-              const { d } = edgeGeometry(a, b, NODE_W, nodeH)
+              const fromStage = stages.find((stage) => stage.key === e.from)!
+              const toStage = stages.find((stage) => stage.key === e.to)!
+              const { d } = portEdgeGeometry(a, b, sizeOf(fromStage), sizeOf(toStage))
               const st = statusOf?.(e.to)
               const color =
                 e.branch === 'true'
@@ -606,6 +727,9 @@ export default function WorkflowCanvas({
                   source.kind === 'condition' && Object.values(source.cases || {}).includes(s.key),
               )
             const status = statusOf?.(s.key)
+            const size = sizeOf(s)
+            const subworkflow = s.kind === 'workflow'
+            const snapshot = subworkflow ? snapshotOfStage(s, workflows) : null
             const statusBorder =
               status === 'running'
                 ? 'primary.main'
@@ -627,8 +751,8 @@ export default function WorkflowCanvas({
                   position: 'absolute',
                   left: p.x,
                   top: p.y,
-                  width: NODE_W,
-                  height: nodeH,
+                  width: size.width,
+                  height: size.height,
                   p: 1.5,
                   borderRadius: 1,
                   cursor: readonly ? 'pointer' : connectMode ? 'crosshair' : 'grab',
@@ -689,53 +813,62 @@ export default function WorkflowCanvas({
                 >
                   {s.key}
                 </Typography>
-                <Stack direction="row" spacing={0.5} sx={{ mt: 1, flexWrap: 'wrap', gap: 0.5 }}>
-                  <Chip
-                    size="small"
-                    label={agentName}
-                    variant="outlined"
-                    sx={{ height: 20, fontSize: 10 }}
+                {subworkflow ? (
+                  <SubworkflowBody
+                    snapshot={snapshot}
+                    expanded={!!s.expanded}
+                    statusOf={statusOf}
+                    parentKey={s.key}
                   />
-                  <Chip
-                    size="small"
-                    label={projectName}
-                    variant="outlined"
-                    sx={{ height: 20, fontSize: 10 }}
-                  />
-                  {s.kind === 'condition' && (
+                ) : (
+                  <Stack direction="row" spacing={0.5} sx={{ mt: 1, flexWrap: 'wrap', gap: 0.5 }}>
                     <Chip
                       size="small"
-                      label="逻辑判断"
-                      color="secondary"
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                  )}
-                  {!hasIncoming && (
-                    <Chip
-                      size="small"
-                      label="入口"
-                      color="primary"
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                  )}
-                  {s.when && (
-                    <Chip
-                      size="small"
-                      label={s.when}
-                      color="warning"
+                      label={agentName}
                       variant="outlined"
                       sx={{ height: 20, fontSize: 10 }}
                     />
-                  )}
-                  {s.maxRetries != null && s.maxRetries !== 2 && (
                     <Chip
                       size="small"
-                      label={`重试 ${s.maxRetries}`}
+                      label={projectName}
                       variant="outlined"
                       sx={{ height: 20, fontSize: 10 }}
                     />
-                  )}
-                </Stack>
+                    {s.kind === 'condition' && (
+                      <Chip
+                        size="small"
+                        label="逻辑判断"
+                        color="secondary"
+                        sx={{ height: 20, fontSize: 10 }}
+                      />
+                    )}
+                    {!hasIncoming && (
+                      <Chip
+                        size="small"
+                        label="入口"
+                        color="primary"
+                        sx={{ height: 20, fontSize: 10 }}
+                      />
+                    )}
+                    {s.when && (
+                      <Chip
+                        size="small"
+                        label={s.when}
+                        color="warning"
+                        variant="outlined"
+                        sx={{ height: 20, fontSize: 10 }}
+                      />
+                    )}
+                    {s.maxRetries != null && s.maxRetries !== 2 && (
+                      <Chip
+                        size="small"
+                        label={`重试 ${s.maxRetries}`}
+                        variant="outlined"
+                        sx={{ height: 20, fontSize: 10 }}
+                      />
+                    )}
+                  </Stack>
+                )}
                 {metaOf?.(s.key) && (
                   <Typography
                     variant="caption"

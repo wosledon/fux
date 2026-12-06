@@ -2,6 +2,7 @@
 use actix_web::{App, test, web};
 use fux::server::{AppState, NodeRegistry, api, db, scheduler, watchdog};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use tokio::sync::{Mutex, broadcast};
 
 struct Ctx {
@@ -800,6 +801,214 @@ async fn workflow_dag_run_and_rewind() {
     )
     .await;
     assert_eq!(s, 200, "全部交付已人工确认后可批准");
+}
+
+/// 子工作流：发起时嵌入快照并合并变量，执行时父容器等待内部汇点后继续。
+#[actix_web::test]
+async fn workflow_subworkflow_runs_with_container_barrier() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "subwf-owner").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+
+    let repo = ctx._dir.path().join("subwfrepo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.email", "t@t"],
+        vec!["config", "user.name", "t"],
+    ] {
+        let out = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+    }
+    std::fs::write(repo.join("a.txt"), "hello").unwrap();
+    for args in [vec!["add", "-A"], vec!["commit", "-m", "init"]] {
+        assert!(
+            std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/projects"))
+                .set_json(json!({
+                    "name": "子流程仓库",
+                    "kind": "local",
+                    "localPath": repo.to_string_lossy()
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let pid = project["id"].as_str().unwrap().to_string();
+    let mock_bin = env!("CARGO_BIN_EXE_fux-mock-agent");
+    let (_, cli) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/cli-entries")
+                .set_json(json!({
+                    "workspaceId": ws,
+                    "name": "MockSubWF",
+                    "command": mock_bin,
+                    "args": []
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let (_, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({
+                    "name": "子流程智能体",
+                    "cliEntryId": cli["id"],
+                    "policy": "full_auto"
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let aid = agent["id"].as_str().unwrap().to_string();
+
+    let (_, child) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "接口子流程",
+                    "variables": [{ "key": "module", "label": "模块", "required": true }],
+                    "lanes": [{ "id": "child-lane", "name": "子流程阶段" }],
+                    "stages": [
+                        { "key": "child-a", "name": "编码", "kind": "agent", "laneId": "child-lane", "agentId": aid, "projectId": pid },
+                        { "key": "child-b", "name": "审查", "kind": "agent", "laneId": "child-lane", "agentId": aid, "projectId": pid, "dependsOn": ["child-a"] }
+                    ]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let child_id = child["id"].as_str().unwrap().to_string();
+    let (_, parent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/workflows"))
+                .set_json(json!({
+                    "name": "父流程",
+                    "lanes": [
+                        { "id": "lane-plan", "name": "规划" },
+                        { "id": "lane-build", "name": "交付" }
+                    ],
+                    "stages": [
+                        { "key": "plan", "name": "规划", "kind": "agent", "laneId": "lane-plan", "agentId": aid, "projectId": pid },
+                        { "key": "sub", "name": "子流程", "kind": "workflow", "laneId": "lane-build", "workflowId": child_id, "expanded": false, "dependsOn": ["plan"] },
+                        { "key": "after", "name": "验收", "kind": "agent", "laneId": "lane-build", "agentId": aid, "projectId": pid, "dependsOn": ["sub"] }
+                    ]
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let parent_id = parent["id"].as_str().unwrap().to_string();
+
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workflows/{parent_id}/run"))
+                .set_json(json!({ "title": "缺少变量" })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 400, "子工作流必填变量应参与发起校验");
+
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workflows/{parent_id}/run"))
+                .set_json(json!({
+                    "title": "实现 {{module}}",
+                    "variables": { "module": "billing" }
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task}");
+    let tid = task["id"].as_str().unwrap().to_string();
+    let snapshot: serde_json::Value =
+        serde_json::from_str(task["workflowSnapshot"].as_str().unwrap()).unwrap();
+    assert_eq!(snapshot["lanes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        snapshot["stages"][1]["subworkflow"]["stages"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::delete().uri(&format!("/api/v1/workflows/{child_id}")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 400, "被子流程引用的模板不能删除");
+
+    scheduler::spawn(ctx.state.clone());
+    let mut status = String::new();
+    for _ in 0..160 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        status = fux::server::domain::load_task(&ctx.state, &tid)
+            .await
+            .unwrap()
+            .status;
+        if status == "review" || status == "blocked" {
+            break;
+        }
+    }
+    assert_eq!(status, "review", "子工作流应全部完成并进入审核");
+    let runs = sqlx::query_as::<_, fux::server::models::Run>(
+        "SELECT * FROM runs WHERE task_id = ? ORDER BY started_at",
+    )
+    .bind(&tid)
+    .fetch_all(&ctx.state.db)
+    .await
+    .unwrap();
+    let keys: HashSet<&str> = runs
+        .iter()
+        .filter_map(|run| run.stage_key.as_deref())
+        .collect();
+    assert_eq!(
+        keys,
+        HashSet::from(["plan", "sub", "sub--child-a", "sub--child-b", "after"])
+    );
+    assert!(runs.iter().all(|run| run.status == "finished"));
+    let events = fux::server::events::list_after(&ctx.state.db, &tid, 0)
+        .await
+        .unwrap();
+    let kinds: Vec<&str> = events.iter().map(|event| event.kind.as_str()).collect();
+    assert!(kinds.contains(&"workflow.subworkflow_started"));
+    assert!(kinds.contains(&"workflow.subworkflow_completed"));
 }
 
 /// 突然中断：自动重试 ≤2 次后阻塞。

@@ -20,6 +20,7 @@ pub enum StageKind {
     #[default]
     Agent,
     Condition,
+    Workflow,
 }
 
 impl StageKind {
@@ -27,6 +28,7 @@ impl StageKind {
         match self {
             StageKind::Agent => "agent",
             StageKind::Condition => "condition",
+            StageKind::Workflow => "workflow",
         }
     }
 }
@@ -88,11 +90,35 @@ pub struct WorkflowVariable {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkflowLane {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StageSpec {
     pub key: String,
     pub name: String,
     #[serde(default)]
     pub kind: StageKind,
+    /// 所属横向泳道；仅用于展示与编辑。
+    #[serde(default)]
+    pub lane_id: Option<String>,
+    /// 子工作流节点引用的模板。
+    #[serde(default)]
+    pub workflow_id: Option<String>,
+    /// 是否在画布中展开子工作流预览。
+    #[serde(default)]
+    pub expanded: bool,
+    /// 执行时展开的内部节点所属父容器。
+    #[serde(default)]
+    pub parent_stage: Option<String>,
+    /// 实例快照内嵌的子工作流定义，保证模板编辑/删除不影响运行中的实例。
+    #[serde(default)]
+    pub subworkflow: Option<Box<WorkflowSnapshot>>,
     #[serde(default)]
     pub agent_id: String,
     #[serde(default)]
@@ -126,6 +152,10 @@ impl StageSpec {
     pub fn is_condition(&self) -> bool {
         self.kind == StageKind::Condition
     }
+
+    pub fn is_workflow(&self) -> bool {
+        self.kind == StageKind::Workflow
+    }
 }
 
 /// 工作流实例快照：发起后固定节点、变量与展示信息，模板编辑只影响新实例。
@@ -135,6 +165,8 @@ pub struct WorkflowSnapshot {
     pub name: String,
     pub description: String,
     pub variables: Vec<WorkflowVariable>,
+    #[serde(default)]
+    pub lanes: Vec<WorkflowLane>,
     pub stages: Vec<StageSpec>,
 }
 
@@ -144,6 +176,7 @@ impl WorkflowSnapshot {
             name: wf.name.clone(),
             description: wf.description.clone(),
             variables: parse_variables(wf)?,
+            lanes: parse_lanes(wf)?,
             stages: parse_stages(wf)?,
         })
     }
@@ -156,6 +189,7 @@ impl WorkflowSnapshot {
             description: self.description.clone(),
             variables: serde_json::to_string(&self.variables).unwrap_or_else(|_| "[]".into()),
             stages: serde_json::to_string(&self.stages).unwrap_or_else(|_| "[]".into()),
+            lanes: serde_json::to_string(&self.lanes).unwrap_or_else(|_| "[]".into()),
             created_at: String::new(),
             updated_at: String::new(),
         }
@@ -242,6 +276,15 @@ pub fn validate(stages: &[StageSpec]) -> Result<(), String> {
         }
         if s.kind == StageKind::Agent && s.agent_id.trim().is_empty() {
             return Err(format!("节点「{}」未绑定智能体", s.name));
+        }
+        if s.is_workflow()
+            && s.workflow_id
+                .as_deref()
+                .unwrap_or_default()
+                .trim()
+                .is_empty()
+        {
+            return Err(format!("子工作流节点「{}」尚未选择工作流", s.name));
         }
         if s.kind == StageKind::Condition {
             let condition = s
@@ -470,6 +513,37 @@ pub fn inputs_of(task: &Task) -> serde_json::Map<String, Value> {
     serde_json::from_str(&task.workflow_inputs).unwrap_or_default()
 }
 
+/// 校验泳道定义与节点归属。
+pub fn validate_lanes(lanes: &[WorkflowLane], stages: &[StageSpec]) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for lane in lanes {
+        if !valid_key(&lane.id) {
+            return Err(format!("泳道 id 非法：{}", lane.id));
+        }
+        if lane.name.trim().is_empty() {
+            return Err(format!("泳道「{}」缺少名称", lane.id));
+        }
+        if !ids.insert(lane.id.clone()) {
+            return Err(format!("泳道 id 重复：{}", lane.id));
+        }
+        if !names.insert(lane.name.trim().to_string()) {
+            return Err(format!("泳道名称重复：{}", lane.name));
+        }
+    }
+    for stage in stages {
+        if let Some(lane_id) = &stage.lane_id
+            && !ids.contains(lane_id)
+        {
+            return Err(format!(
+                "节点「{}」归属了不存在的泳道：{}",
+                stage.name, lane_id
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 渲染 `{{变量名}}`；未提供的变量保持原样，变量值不会被二次展开。
 pub fn render_template(template: &str, inputs: &serde_json::Map<String, Value>) -> String {
     let mut out = String::with_capacity(template.len());
@@ -575,6 +649,97 @@ pub fn parse_stages(wf: &Workflow) -> ApiResult<Vec<StageSpec>> {
         .map_err(|e| ApiError::bad_request(format!("工作流节点定义损坏：{e}")))
 }
 
+pub fn parse_lanes(wf: &Workflow) -> ApiResult<Vec<WorkflowLane>> {
+    serde_json::from_str(&wf.lanes)
+        .map_err(|e| ApiError::bad_request(format!("工作流泳道定义损坏：{e}")))
+}
+
+/// 把子工作流展开成执行图：父容器保持为屏障节点，内部节点使用命名空间 key。
+pub fn execution_stages(stages: &[StageSpec]) -> Vec<StageSpec> {
+    let mut out = Vec::new();
+    for stage in stages {
+        if !stage.is_workflow() {
+            out.push(stage.clone());
+            continue;
+        }
+        out.push(stage.clone());
+        let Some(child) = &stage.subworkflow else {
+            continue;
+        };
+        let child_stages = execution_stages(&child.stages);
+        let child_keys: HashSet<String> = child_stages.iter().map(|s| s.key.clone()).collect();
+        let condition_targets: HashSet<String> = child_stages
+            .iter()
+            .flat_map(|child_stage| child_stage.cases.values().cloned())
+            .collect();
+        for mut child_stage in child_stages {
+            let original_key = child_stage.key.clone();
+            let is_entry =
+                child_stage.depends_on.is_empty() && !condition_targets.contains(&original_key);
+            child_stage.key = format!("{}--{}", stage.key, original_key);
+            child_stage.parent_stage = Some(match child_stage.parent_stage.take() {
+                Some(parent) if child_keys.contains(&parent) => {
+                    format!("{}--{}", stage.key, parent)
+                }
+                Some(parent) => parent,
+                None => stage.key.clone(),
+            });
+            child_stage.depends_on = child_stage
+                .depends_on
+                .into_iter()
+                .map(|dependency| {
+                    if child_keys.contains(&dependency) {
+                        format!("{}--{}", stage.key, dependency)
+                    } else {
+                        dependency
+                    }
+                })
+                .collect();
+            if is_entry {
+                child_stage.depends_on.push(stage.key.clone());
+            }
+            child_stage.cases = child_stage
+                .cases
+                .into_iter()
+                .map(|(branch, target)| {
+                    let target = if child_keys.contains(&target) {
+                        format!("{}--{}", stage.key, target)
+                    } else {
+                        target
+                    };
+                    (branch, target)
+                })
+                .collect();
+            out.push(child_stage);
+        }
+    }
+    out
+}
+
+fn container_children<'a>(stages: &'a [StageSpec], parent: &str) -> Vec<&'a StageSpec> {
+    stages
+        .iter()
+        .filter(|stage| stage.parent_stage.as_deref() == Some(parent))
+        .collect()
+}
+
+fn container_sinks<'a>(stages: &'a [StageSpec], parent: &str) -> Vec<&'a StageSpec> {
+    let children = container_children(stages, parent);
+    let child_keys: HashSet<&str> = children.iter().map(|stage| stage.key.as_str()).collect();
+    let mut has_downstream = HashSet::new();
+    for stage in &children {
+        for dependency in stage.depends_on.iter().chain(stage.cases.values()) {
+            if child_keys.contains(dependency.as_str()) {
+                has_downstream.insert(dependency.as_str());
+            }
+        }
+    }
+    children
+        .into_iter()
+        .filter(|stage| !has_downstream.contains(stage.key.as_str()))
+        .collect()
+}
+
 pub async fn load(state: &SharedState, id: &str) -> ApiResult<Workflow> {
     Ok(
         sqlx::query_as::<_, Workflow>("SELECT * FROM workflows WHERE id = ?")
@@ -659,6 +824,57 @@ fn latest_runs_from_rows(runs: Vec<Run>) -> HashMap<String, Run> {
     map
 }
 
+/// 子工作流容器节点在其内部汇点全部完成后收敛，并继承首个产物的交付信息。
+pub async fn sync_workflow_containers(
+    state: &SharedState,
+    task: &Task,
+    stages: &[StageSpec],
+) -> ApiResult<()> {
+    let latest = latest_runs(state, &task.id).await?;
+    for stage in stages.iter().filter(|stage| stage.is_workflow()) {
+        let Some(run) = latest.get(&stage.key) else {
+            continue;
+        };
+        if run.status != "running" {
+            continue;
+        }
+        let sinks = container_sinks(stages, &stage.key);
+        if sinks.is_empty()
+            || !sinks
+                .iter()
+                .all(|sink| state_of(latest.get(&sink.key)).ok())
+        {
+            continue;
+        }
+        let source = sinks
+            .iter()
+            .find_map(|sink| latest.get(&sink.key).filter(|run| run.status == "finished"));
+        let updated = sqlx::query(
+            "UPDATE runs SET status = 'finished', ended_at = ?, project_id = COALESCE(project_id, ?), branch = COALESCE(branch, ?), head_sha = COALESCE(head_sha, ?) WHERE id = ? AND status = 'running'",
+        )
+        .bind(crate::now())
+        .bind(source.and_then(|run| run.project_id.clone()))
+        .bind(source.and_then(|run| run.branch.clone()))
+        .bind(source.and_then(|run| run.head_sha.clone()))
+        .bind(&run.id)
+        .execute(&state.db)
+        .await?;
+        if updated.rows_affected() > 0 {
+            events::append(
+                &state.db,
+                &state.broadcast,
+                &task.id,
+                "workflow.subworkflow_completed",
+                "system",
+                Some(&run.id),
+                json!({ "stageKey": stage.key, "stageName": stage.name }),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 pub fn state_of(run: Option<&Run>) -> StageState {
     match run.map(|r| r.status.as_str()) {
         None => StageState::Pending,
@@ -672,10 +888,17 @@ pub fn state_of(run: Option<&Run>) -> StageState {
 
 /// 普通依赖是否已满足；逻辑分支由 cases 单独判定。
 pub fn normal_deps_done(stage: &StageSpec, latest: &HashMap<String, Run>) -> bool {
-    stage
-        .depends_on
-        .iter()
-        .all(|d| state_of(latest.get(d)).ok())
+    stage.depends_on.iter().all(|dependency| {
+        if stage.parent_stage.as_deref() == Some(dependency.as_str()) {
+            // 内部入口节点在父容器启动后即可执行，无需等待容器完成。
+            latest
+                .get(dependency)
+                .map(|run| matches!(run.status.as_str(), "running" | "finished"))
+                .unwrap_or(false)
+        } else {
+            state_of(latest.get(dependency)).ok()
+        }
+    })
 }
 
 /// 所有上游条件端口都必须选择该节点；条件节点自身也受此约束。
@@ -705,7 +928,7 @@ pub fn ready_candidates(stages: &[StageSpec], latest: &HashMap<String, Run>) -> 
         }
         if s.is_condition() {
             // 逻辑节点只依赖普通上游；命中分支的目标就绪前保持等待。
-            if s.depends_on.iter().all(|d| state_of(latest.get(d)).ok())
+            if normal_deps_done(s, latest)
                 && !s.cases.values().any(|target| latest.contains_key(target))
             {
                 out.push(s.clone());
@@ -755,7 +978,7 @@ pub fn sinks(stages: &[StageSpec]) -> Vec<StageSpec> {
     }
     stages
         .iter()
-        .filter(|s| !has_downstream.contains(&s.key))
+        .filter(|s| s.parent_stage.is_none() && !has_downstream.contains(&s.key))
         .cloned()
         .collect()
 }
@@ -886,6 +1109,7 @@ async fn finalize(
     let Some((_instance, instance_stages)) = stages_of_in_tx(&mut tx, &current).await? else {
         return Ok(false);
     };
+    let instance_stages = execution_stages(&instance_stages);
     let latest = latest_runs_in_tx(&mut tx, &task.id).await?;
     if !instance_stages
         .iter()
@@ -986,8 +1210,10 @@ pub async fn spawn_ready(state: &SharedState, task_id: &str) -> ApiResult<()> {
     let Some((wf, stages)) = stages_of(state, &task).await? else {
         return Ok(());
     };
+    let stages = execution_stages(&stages);
 
     loop {
+        sync_workflow_containers(state, &task, &stages).await?;
         let latest = latest_runs(state, &task.id).await?;
 
         let stage = match ready_candidates(&stages, &latest).into_iter().next() {
@@ -1096,6 +1322,36 @@ pub async fn spawn_ready(state: &SharedState, task_id: &str) -> ApiResult<()> {
                 json!({ "stageKey": stage.key, "stageName": stage.name, "reason": stage.when }),
             )
             .await?;
+            continue;
+        }
+        if stage.is_workflow() {
+            let idx = stages.iter().position(|s| s.key == stage.key).unwrap_or(0) as i64;
+            let mut tx = state.db.begin_with("BEGIN IMMEDIATE").await?;
+            let inserted = sqlx::query(
+                "INSERT INTO runs (id, task_id, agent_id, node_id, stage, stage_key, project_id, status) \
+                 SELECT ?,?,?,?,?,?,?, 'running' \
+                 WHERE NOT EXISTS (SELECT 1 FROM runs WHERE task_id = ? AND stage_key = ? AND status IN ('running','finished','skipped'))",
+            )
+            .bind(crate::new_id()).bind(&task.id).bind("").bind("local").bind(idx)
+            .bind(&stage.key).bind(&task.project_id)
+            .bind(&task.id).bind(&stage.key)
+            .execute(&mut *tx)
+            .await?;
+            if inserted.rows_affected() == 0 {
+                tx.rollback().await?;
+                continue;
+            }
+            let event = events::append_in_tx(
+                &mut tx,
+                &task.id,
+                "workflow.subworkflow_started",
+                "system",
+                None,
+                json!({ "stageKey": stage.key, "stageName": stage.name, "workflowId": stage.workflow_id }),
+            )
+            .await?;
+            tx.commit().await?;
+            events::publish(&state.broadcast, event);
             continue;
         }
         if start_stage(state, &task, &wf, &stages, &stage, &latest).await? {
@@ -1255,6 +1511,7 @@ pub async fn finish_stage(
     let Some((wf, stages)) = stages_of(state, &task).await? else {
         return Ok(());
     };
+    let stages = execution_stages(&stages);
     let Some(stage) = stages
         .iter()
         .find(|s| Some(&s.key) == run.stage_key.as_ref())
@@ -1404,6 +1661,7 @@ pub async fn rewind(state: &SharedState, task: &Task, from: &str, actor: &str) -
     let Some((_wf, stages)) = stages_of(state, task).await? else {
         return Err(ApiError::bad_request("任务不属于工作流"));
     };
+    let stages = execution_stages(&stages);
     if !stages.iter().any(|s| s.key == from) {
         return Err(ApiError::bad_request("节点不存在"));
     }
@@ -1485,12 +1743,13 @@ pub async fn skip_stage(state: &SharedState, task: &Task, key: &str, actor: &str
     let Some((_wf, stages)) = stages_of(state, task).await? else {
         return Err(ApiError::bad_request("任务不属于工作流"));
     };
+    let stages = execution_stages(&stages);
     let Some(stage) = stages.iter().find(|s| s.key == key) else {
         return Err(ApiError::bad_request("节点不存在"));
     };
-    if stage.is_condition() {
+    if stage.is_condition() || stage.is_workflow() {
         return Err(ApiError::bad_request(
-            "逻辑节点不能直接跳过，请跳过后续智能体节点",
+            "逻辑节点和子工作流容器不能直接跳过，请跳过内部智能体节点",
         ));
     }
     if task.status != "in_progress" {
@@ -1535,6 +1794,7 @@ pub(crate) async fn reset_sinks_for_rework_in_tx(
     let Some((_wf, stages)) = stages_of_in_tx(tx, &task).await? else {
         return Ok(None);
     };
+    let stages = execution_stages(&stages);
     let keys: Vec<String> = sinks(&stages).into_iter().map(|s| s.key).collect();
     if keys.is_empty() {
         return Ok(None);
@@ -1683,6 +1943,11 @@ mod tests {
             key: key.into(),
             name: key.into(),
             kind: StageKind::Agent,
+            lane_id: None,
+            workflow_id: None,
+            expanded: false,
+            parent_stage: None,
+            subworkflow: None,
             agent_id: "a".into(),
             project_id: None,
             prompt_append: None,
@@ -1745,6 +2010,90 @@ mod tests {
         assert!(validate(&[s("a", &[]), s("a", &[])]).is_err());
         assert!(validate(&[s("a", &["missing"])]).is_err());
         assert!(validate(&[s("a", &["a"])]).is_err());
+    }
+
+    #[test]
+    fn lanes_and_subworkflow_nodes_validate() {
+        let lanes = vec![WorkflowLane {
+            id: "lane-plan".into(),
+            name: "规划".into(),
+            description: None,
+        }];
+        let mut stage = s("plan", &[]);
+        stage.lane_id = Some("lane-plan".into());
+        assert!(validate_lanes(&lanes, &[stage.clone()]).is_ok());
+
+        stage.lane_id = Some("missing".into());
+        assert!(validate_lanes(&lanes, &[stage.clone()]).is_err());
+
+        let mut child = s("child", &[]);
+        child.kind = StageKind::Workflow;
+        child.agent_id.clear();
+        child.workflow_id = Some("wf-child".into());
+        assert!(validate(&[child.clone()]).is_ok());
+        child.workflow_id = None;
+        assert!(validate(&[child]).is_err());
+    }
+
+    #[test]
+    fn execution_stages_keeps_subworkflow_container_barrier() {
+        let child = WorkflowSnapshot {
+            name: "子流程".into(),
+            description: String::new(),
+            variables: vec![],
+            lanes: vec![],
+            stages: vec![s("child-a", &[]), s("child-b", &["child-a"])],
+        };
+        let mut container = s("sub", &[]);
+        container.kind = StageKind::Workflow;
+        container.agent_id.clear();
+        container.workflow_id = Some("wf-child".into());
+        container.subworkflow = Some(Box::new(child));
+        let stages = execution_stages(&[container, s("after", &["sub"])]);
+        let keys: HashSet<&str> = stages.iter().map(|stage| stage.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            HashSet::from(["sub", "sub--child-a", "sub--child-b", "after"])
+        );
+        let child_a = stages
+            .iter()
+            .find(|stage| stage.key == "sub--child-a")
+            .unwrap();
+        assert_eq!(child_a.parent_stage.as_deref(), Some("sub"));
+        assert_eq!(child_a.depends_on, vec!["sub".to_string()]);
+        assert_eq!(
+            stages
+                .iter()
+                .find(|stage| stage.key == "sub--child-b")
+                .unwrap()
+                .depends_on,
+            vec!["sub--child-a".to_string()]
+        );
+        assert_eq!(
+            container_sinks(&stages, "sub")
+                .iter()
+                .map(|stage| stage.key.as_str())
+                .collect::<HashSet<_>>(),
+            HashSet::from(["sub--child-b"])
+        );
+        assert_eq!(
+            sinks(&stages)
+                .iter()
+                .map(|stage| stage.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["after"]
+        );
+
+        let mut running_container = skipped_condition("sub", "");
+        running_container.status = "running".into();
+        running_container.stop_reason = None;
+        let mut latest = HashMap::new();
+        latest.insert("sub".to_string(), running_container);
+        assert!(normal_deps_done(child_a, &latest));
+        assert!(!normal_deps_done(
+            stages.iter().find(|stage| stage.key == "after").unwrap(),
+            &latest
+        ));
     }
 
     #[test]

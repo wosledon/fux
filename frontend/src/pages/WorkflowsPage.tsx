@@ -27,7 +27,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material'
-import { useTheme } from '@mui/material/styles'
+
 import AddIcon from '@mui/icons-material/Add'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import EditIcon from '@mui/icons-material/Edit'
@@ -42,6 +42,7 @@ import {
   del,
   parseJson,
   type Workflow,
+  type WorkflowLane,
   type WorkflowStage,
   type WorkflowVariable,
   type Project,
@@ -53,6 +54,7 @@ import {
 import type { WsCtx } from './WorkspaceLayout'
 import { EmptyState, PageHeader, StatusChip, useConfirm, useToast } from '../ui'
 import { MONO_FONT } from '../theme'
+import { WorkflowThumbnail } from './WorkflowPreview'
 
 type RunFilter = 'all' | 'running' | 'idle'
 
@@ -142,6 +144,7 @@ export default function WorkflowsPage() {
         description: wf.description,
         variables: parseJson<WorkflowVariable[]>(wf.variables, []),
         stages: parseJson<WorkflowStage[]>(wf.stages, []),
+        lanes: parseJson<WorkflowLane[]>(wf.lanes, []),
       })
       await qc.invalidateQueries({ queryKey: ['workflows', wsId] })
       toast('工作流已复制', 'success')
@@ -288,6 +291,10 @@ export default function WorkflowsPage() {
                   {visible.map((wf) => {
                     const stages = parseJson<WorkflowStage[]>(wf.stages, [])
                     const variables = parseJson<WorkflowVariable[]>(wf.variables, [])
+                    const lanes = parseJson<WorkflowLane[]>(wf.lanes, [])
+                    const subworkflowCount = stages.filter(
+                      (stage) => stage.kind === 'workflow',
+                    ).length
                     const runs = workflowTasks.filter((task) => task.workflowId === wf.id)
                     const latest = runs
                       .slice()
@@ -321,6 +328,20 @@ export default function WorkflowsPage() {
                                 variant="outlined"
                                 label={`${stages.length} 节点`}
                               />
+                              {lanes.length > 0 && (
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label={`${lanes.length} 泳道`}
+                                />
+                              )}
+                              {subworkflowCount > 0 && (
+                                <Chip
+                                  size="small"
+                                  variant="outlined"
+                                  label={`${subworkflowCount} 子流程`}
+                                />
+                              )}
                             </Stack>
                             <Typography
                               variant="caption"
@@ -347,7 +368,15 @@ export default function WorkflowsPage() {
                         </TableCell>
                         <TableCell sx={{ display: { xs: 'none', md: 'table-cell' }, width: 300 }}>
                           <Box sx={{ height: 76, width: 280 }}>
-                            <WorkflowMiniGraph stages={stages} />
+                            <WorkflowThumbnail
+                              snapshot={{
+                                name: wf.name,
+                                description: wf.description,
+                                variables,
+                                lanes,
+                                stages,
+                              }}
+                            />
                           </Box>
                         </TableCell>
                         <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
@@ -537,6 +566,7 @@ export default function WorkflowsPage() {
       {running && (
         <RunDialog
           wf={running}
+          workflows={workflows}
           projects={projects}
           types={types}
           onClose={() => setRunning(null)}
@@ -568,162 +598,44 @@ function formatTime(value: string) {
   return value.replace('T', ' ').slice(5, 16)
 }
 
-function WorkflowMiniGraph({ stages }: { stages: WorkflowStage[] }) {
-  const theme = useTheme()
-  if (stages.length === 0) {
-    return (
-      <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>
-        <Typography variant="caption" color="text.secondary">
-          还没有节点
-        </Typography>
-      </Box>
-    )
-  }
-
-  const byKey = new Map(stages.map((stage) => [stage.key, stage]))
-  const cache = new Map<string, number>()
-  const depthOf = (key: string, seen = new Set<string>()): number => {
-    const cached = cache.get(key)
-    if (cached !== undefined) return cached
-    const stage = byKey.get(key)
-    if (!stage || seen.has(key)) return 0
-    seen.add(key)
-    const upstream = [...new Set([...stage.dependsOn, ...Object.values(stage.cases || {})])].filter(
-      (dependency) => byKey.has(dependency),
-    )
-    const depth = upstream.length
-      ? 1 + Math.max(...upstream.map((dependency) => depthOf(dependency, seen)))
-      : 0
-    cache.set(key, depth)
-    return depth
-  }
-
-  const levels = new Map<number, WorkflowStage[]>()
+function collectWorkflowVariables(
+  workflow: Workflow,
+  workflows: Workflow[],
+  seen = new Set<string>(),
+): WorkflowVariable[] {
+  const variables = parseJson<WorkflowVariable[]>(workflow.variables, [])
+  if (seen.has(workflow.id)) return variables
+  seen.add(workflow.id)
+  const stages = parseJson<WorkflowStage[]>(workflow.stages, [])
   for (const stage of stages) {
-    const depth = depthOf(stage.key)
-    const list = levels.get(depth) || []
-    list.push(stage)
-    levels.set(depth, list)
-  }
-
-  const nodeW = 92
-  const nodeH = 24
-  const gapX = 22
-  const gapY = 9
-  const pad = 8
-  const maxLevel = Math.max(...levels.keys())
-  const maxRows = Math.max(...[...levels.values()].map((level) => level.length))
-  const contentW = pad * 2 + (maxLevel + 1) * nodeW + maxLevel * gapX
-  const contentH = pad * 2 + maxRows * nodeH + Math.max(0, maxRows - 1) * gapY
-  const width = Math.max(280, contentW)
-  const height = Math.max(76, contentH)
-  const offsetX = (width - contentW) / 2
-  const offsetY = (height - contentH) / 2
-
-  const positions = new Map<string, { x: number; y: number }>()
-  for (const [level, list] of levels) {
-    const totalH = list.length * nodeH + Math.max(0, list.length - 1) * gapY
-    list.forEach((stage, index) => {
-      positions.set(stage.key, {
-        x: offsetX + pad + level * (nodeW + gapX),
-        y: offsetY + (contentH - pad * 2 - totalH) / 2 + pad + index * (nodeH + gapY),
-      })
-    })
-  }
-
-  const edges: { from: string; to: string }[] = []
-  for (const stage of stages) {
-    const upstream = [...new Set([...stage.dependsOn, ...Object.values(stage.cases || {})])]
-    for (const from of upstream) {
-      if (byKey.has(from)) edges.push({ from, to: stage.key })
+    if (stage.kind !== 'workflow' || !stage.workflowId) continue
+    const child = workflows.find((candidate) => candidate.id === stage.workflowId)
+    if (!child) continue
+    for (const variable of collectWorkflowVariables(child, workflows, seen)) {
+      if (!variables.some((current) => current.key === variable.key)) variables.push(variable)
     }
   }
-
-  const truncate = (value: string) => (value.length > 7 ? `${value.slice(0, 7)}…` : value)
-
-  return (
-    <Box
-      component="svg"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="xMidYMid meet"
-      aria-label="工作流节点预览"
-      sx={{ width: '100%', height: '100%', display: 'block' }}
-    >
-      {edges.map((edge, index) => {
-        const from = positions.get(edge.from)
-        const to = positions.get(edge.to)
-        if (!from || !to) return null
-        const x1 = from.x + nodeW
-        const y1 = from.y + nodeH / 2
-        const x2 = to.x
-        const y2 = to.y + nodeH / 2
-        const mid = (x1 + x2) / 2
-        return (
-          <path
-            key={index}
-            d={`M ${x1} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${x2} ${y2}`}
-            fill="none"
-            stroke={theme.palette.text.disabled}
-            strokeWidth="1"
-          />
-        )
-      })}
-      {stages.map((stage) => {
-        const position = positions.get(stage.key)
-        if (!position) return null
-        const condition = stage.kind === 'condition'
-        return (
-          <g key={stage.key}>
-            <title>{`${stage.name || stage.key} · ${stage.key}`}</title>
-            <rect
-              x={position.x}
-              y={position.y}
-              width={nodeW}
-              height={nodeH}
-              rx="2"
-              fill={theme.palette.background.paper}
-              stroke={condition ? theme.palette.secondary.main : theme.palette.divider}
-              strokeDasharray={condition ? '4 3' : undefined}
-            />
-            <rect
-              x={position.x}
-              y={position.y}
-              width="2"
-              height={nodeH}
-              fill={condition ? theme.palette.secondary.main : theme.palette.primary.main}
-            />
-            <text
-              x={position.x + 8}
-              y={position.y + nodeH / 2 + 3.2}
-              fill={theme.palette.text.primary}
-              fontFamily={theme.typography.fontFamily}
-              fontSize="9.5"
-              fontWeight="600"
-            >
-              {truncate(stage.name || stage.key)}
-            </text>
-          </g>
-        )
-      })}
-    </Box>
-  )
+  return variables
 }
 
 function RunDialog({
   wf,
+  workflows,
   projects,
   types,
   onClose,
   onCreated,
 }: {
   wf: Workflow
+  workflows: Workflow[]
   projects: Project[]
   types: TaskType[]
   onClose: () => void
   onCreated: () => void
 }) {
-  const variables = parseJson<WorkflowVariable[]>(wf.variables, [])
+  const variables = collectWorkflowVariables(wf, workflows)
   const stages = parseJson<WorkflowStage[]>(wf.stages, [])
+  const lanes = parseJson<WorkflowLane[]>(wf.lanes, [])
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [projectId, setProjectId] = useState('')
@@ -809,7 +721,7 @@ function RunDialog({
                   {wf.name}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  {stages.length} 个节点 · {variables.length} 个发起变量
+                  {stages.length} 个节点 · {lanes.length} 个泳道 · {variables.length} 个发起变量
                 </Typography>
               </Box>
               <Chip size="small" variant="outlined" label="发起后进入待办" />

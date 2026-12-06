@@ -226,7 +226,19 @@ export interface WorkflowVariable {
   default?: string
   options?: string[]
 }
-export type WorkflowStageKind = 'agent' | 'condition'
+export interface WorkflowLane {
+  id: string
+  name: string
+  description?: string
+}
+export interface WorkflowSnapshot {
+  name: string
+  description: string
+  variables: WorkflowVariable[]
+  lanes: WorkflowLane[]
+  stages: WorkflowStage[]
+}
+export type WorkflowStageKind = 'agent' | 'condition' | 'workflow'
 export interface WorkflowCondition {
   left: string
   op: 'eq' | 'neq' | 'contains' | 'exists'
@@ -236,6 +248,11 @@ export interface WorkflowStage {
   key: string
   name: string
   kind?: WorkflowStageKind
+  laneId?: string
+  workflowId?: string
+  expanded?: boolean
+  parentStage?: string
+  subworkflow?: WorkflowSnapshot
   agentId: string
   projectId?: string
   promptAppend?: string
@@ -254,6 +271,7 @@ export interface Workflow {
   description: string
   variables: string
   stages: string
+  lanes: string
   createdAt: string
   updatedAt: string
 }

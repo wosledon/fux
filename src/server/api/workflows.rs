@@ -5,7 +5,7 @@ use crate::server::auth::{AuthUser, require};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::events;
 use crate::server::models::{Lane, Workflow};
-use crate::server::workflow::{self, StageSpec, WorkflowVariable};
+use crate::server::workflow::{self, StageSpec, WorkflowLane, WorkflowSnapshot, WorkflowVariable};
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
@@ -43,17 +43,52 @@ struct WorkflowReq {
     description: Option<String>,
     #[serde(default)]
     variables: Option<Vec<WorkflowVariable>>,
+    #[serde(default)]
+    lanes: Option<Vec<WorkflowLane>>,
     stages: Vec<StageSpec>,
 }
 
-async fn check_refs(state: &SharedState, ws_id: &str, stages: &[StageSpec]) -> ApiResult<()> {
-    for s in stages {
-        if s.is_condition() {
+async fn check_refs(
+    state: &SharedState,
+    ws_id: &str,
+    stages: &[StageSpec],
+    current_id: Option<&str>,
+    seen: &mut HashSet<String>,
+) -> ApiResult<()> {
+    for stage in stages {
+        if stage.is_workflow() {
+            let child_id = stage.workflow_id.as_deref().unwrap_or_default();
+            if Some(child_id) == current_id {
+                return Err(ApiError::bad_request("工作流不能嵌套自身"));
+            }
+            if !seen.insert(child_id.to_string()) {
+                return Err(ApiError::bad_request("工作流嵌套形成循环引用"));
+            }
+            let child = workflow::load(state, child_id).await?;
+            if child.workspace_id != ws_id {
+                return Err(ApiError::bad_request("子工作流不属于当前工作区"));
+            }
+            let child_stages = workflow::parse_stages(&child)?;
+            let child_lanes = workflow::parse_lanes(&child)?;
+            workflow::validate(&child_stages).map_err(ApiError::bad_request)?;
+            workflow::validate_lanes(&child_lanes, &child_stages).map_err(ApiError::bad_request)?;
+            Box::pin(check_refs(
+                state,
+                ws_id,
+                &child_stages,
+                Some(&child.id),
+                seen,
+            ))
+            .await?;
+            seen.remove(child_id);
+            continue;
+        }
+        if stage.is_condition() {
             continue;
         }
         let n: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM agents WHERE id = ? AND workspace_id = ?")
-                .bind(&s.agent_id)
+                .bind(&stage.agent_id)
                 .bind(ws_id)
                 .fetch_one(&state.db)
                 .await
@@ -61,10 +96,10 @@ async fn check_refs(state: &SharedState, ws_id: &str, stages: &[StageSpec]) -> A
         if n == 0 {
             return Err(ApiError::bad_request(format!(
                 "节点「{}」绑定的智能体不属于该工作区",
-                s.name
+                stage.name
             )));
         }
-        if let Some(pid) = &s.project_id {
+        if let Some(pid) = &stage.project_id {
             let n: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM projects WHERE id = ? AND workspace_id = ?",
             )
@@ -76,12 +111,93 @@ async fn check_refs(state: &SharedState, ws_id: &str, stages: &[StageSpec]) -> A
             if n == 0 {
                 return Err(ApiError::bad_request(format!(
                     "节点「{}」的项目不属于该工作区",
-                    s.name
+                    stage.name
                 )));
             }
         }
     }
     Ok(())
+}
+
+async fn snapshot_stages(
+    state: &SharedState,
+    ws_id: &str,
+    stages: &[StageSpec],
+    seen: &mut HashSet<String>,
+) -> ApiResult<Vec<StageSpec>> {
+    let mut out = Vec::with_capacity(stages.len());
+    for stage in stages {
+        let mut stage = stage.clone();
+        if stage.is_workflow() {
+            let child_id = stage.workflow_id.as_deref().unwrap_or_default();
+            if !seen.insert(child_id.to_string()) {
+                return Err(ApiError::bad_request("工作流嵌套形成循环引用"));
+            }
+            let child = workflow::load(state, child_id).await?;
+            if child.workspace_id != ws_id {
+                return Err(ApiError::bad_request("子工作流不属于当前工作区"));
+            }
+            let child_stages = workflow::parse_stages(&child)?;
+            let child_lanes = workflow::parse_lanes(&child)?;
+            workflow::validate(&child_stages).map_err(ApiError::bad_request)?;
+            workflow::validate_lanes(&child_lanes, &child_stages).map_err(ApiError::bad_request)?;
+            let nested = Box::pin(snapshot_stages(state, ws_id, &child_stages, seen)).await?;
+            stage.subworkflow = Some(Box::new(WorkflowSnapshot {
+                name: child.name.clone(),
+                description: child.description.clone(),
+                variables: workflow::parse_variables(&child)?,
+                lanes: child_lanes,
+                stages: nested,
+            }));
+            seen.remove(child_id);
+        }
+        out.push(stage);
+    }
+    Ok(out)
+}
+
+fn merge_variables(target: &mut Vec<WorkflowVariable>, source: &[WorkflowVariable]) {
+    for variable in source {
+        if !target.iter().any(|current| current.key == variable.key) {
+            target.push(variable.clone());
+        }
+    }
+}
+
+fn collect_snapshot_variables(stages: &[StageSpec], output: &mut Vec<WorkflowVariable>) {
+    for stage in stages {
+        if let Some(child) = &stage.subworkflow {
+            merge_variables(output, &child.variables);
+            collect_snapshot_variables(&child.stages, output);
+        }
+    }
+}
+
+async fn references_workflow(
+    state: &SharedState,
+    stages: &[StageSpec],
+    target: &str,
+    seen: &mut HashSet<String>,
+) -> ApiResult<bool> {
+    for stage in stages {
+        if stage.workflow_id.as_deref() == Some(target) {
+            return Ok(true);
+        }
+        let Some(child_id) = stage.workflow_id.as_deref() else {
+            continue;
+        };
+        if !seen.insert(child_id.to_string()) {
+            continue;
+        }
+        if let Ok(child) = workflow::load(state, child_id).await {
+            let child_stages = workflow::parse_stages(&child)?;
+            if Box::pin(references_workflow(state, &child_stages, target, seen)).await? {
+                return Ok(true);
+            }
+        }
+        seen.remove(child_id);
+    }
+    Ok(false)
 }
 
 async fn create(
@@ -97,11 +213,13 @@ async fn create(
     }
     workflow::validate(&body.stages).map_err(ApiError::bad_request)?;
     let variables = body.variables.clone().unwrap_or_default();
+    let lanes = body.lanes.clone().unwrap_or_default();
     workflow::validate_variables(&variables).map_err(ApiError::bad_request)?;
-    check_refs(&state, &ws_id, &body.stages).await?;
+    workflow::validate_lanes(&lanes, &body.stages).map_err(ApiError::bad_request)?;
+    check_refs(&state, &ws_id, &body.stages, None, &mut HashSet::new()).await?;
     let id = crate::new_id();
     sqlx::query(
-        "INSERT INTO workflows (id, workspace_id, name, description, variables, stages) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO workflows (id, workspace_id, name, description, variables, stages, lanes) VALUES (?,?,?,?,?,?,?)",
     )
     .bind(&id)
     .bind(&ws_id)
@@ -109,6 +227,7 @@ async fn create(
     .bind(body.description.clone().unwrap_or_default())
     .bind(serde_json::to_string(&variables).unwrap_or_else(|_| "[]".into()))
     .bind(serde_json::to_string(&body.stages).unwrap_or_else(|_| "[]".into()))
+    .bind(serde_json::to_string(&lanes).unwrap_or_else(|_| "[]".into()))
     .execute(&state.db)
     .await?;
     Ok(HttpResponse::Ok().json(load(&state, &id).await?))
@@ -139,15 +258,28 @@ async fn patch(
         Some(variables) => variables.clone(),
         None => workflow::parse_variables(&wf)?,
     };
+    let lanes = match &body.lanes {
+        Some(lanes) => lanes.clone(),
+        None => workflow::parse_lanes(&wf)?,
+    };
     workflow::validate_variables(&variables).map_err(ApiError::bad_request)?;
-    check_refs(&state, &wf.workspace_id, &body.stages).await?;
+    workflow::validate_lanes(&lanes, &body.stages).map_err(ApiError::bad_request)?;
+    check_refs(
+        &state,
+        &wf.workspace_id,
+        &body.stages,
+        Some(&id),
+        &mut HashSet::new(),
+    )
+    .await?;
     sqlx::query(
-        "UPDATE workflows SET name = ?, description = ?, variables = ?, stages = ?, updated_at = ? WHERE id = ?",
+        "UPDATE workflows SET name = ?, description = ?, variables = ?, stages = ?, lanes = ?, updated_at = ? WHERE id = ?",
     )
     .bind(body.name.trim())
     .bind(body.description.clone().unwrap_or_default())
     .bind(serde_json::to_string(&variables).unwrap_or_else(|_| "[]".into()))
     .bind(serde_json::to_string(&body.stages).unwrap_or_else(|_| "[]".into()))
+    .bind(serde_json::to_string(&lanes).unwrap_or_else(|_| "[]".into()))
     .bind(crate::now())
     .bind(&id)
     .execute(&state.db)
@@ -163,6 +295,21 @@ async fn delete(
     let id = path.into_inner();
     let wf = load(&state, &id).await?;
     require(&state.db, &wf.workspace_id, &user.id, "admin").await?;
+    let siblings =
+        sqlx::query_as::<_, Workflow>("SELECT * FROM workflows WHERE workspace_id = ? AND id != ?")
+            .bind(&wf.workspace_id)
+            .bind(&id)
+            .fetch_all(&state.db)
+            .await?;
+    for sibling in siblings {
+        let stages = workflow::parse_stages(&sibling)?;
+        if references_workflow(&state, &stages, &id, &mut HashSet::new()).await? {
+            return Err(ApiError::bad_request(format!(
+                "工作流「{}」正在被「{}」引用，请先移除子工作流节点",
+                wf.name, sibling.name
+            )));
+        }
+    }
     sqlx::query("DELETE FROM workflows WHERE id = ?")
         .bind(&id)
         .execute(&state.db)
@@ -193,9 +340,14 @@ async fn run(
     let wf = load(&state, &id).await?;
     require(&state.db, &wf.workspace_id, &user.id, "member").await?;
     let stages: Vec<StageSpec> = workflow::parse_stages(&wf)?;
+    let lanes = workflow::parse_lanes(&wf)?;
     if stages.is_empty() {
         return Err(ApiError::bad_request("工作流没有节点"));
     }
+    workflow::validate_lanes(&lanes, &stages).map_err(ApiError::bad_request)?;
+    let mut seen = HashSet::new();
+    seen.insert(wf.id.clone());
+    let instance_stages = snapshot_stages(&state, &wf.workspace_id, &stages, &mut seen).await?;
     let board_id: String = sqlx::query_scalar("SELECT id FROM boards WHERE workspace_id = ?")
         .bind(&wf.workspace_id)
         .fetch_one(&state.db)
@@ -211,7 +363,9 @@ async fn run(
         Some(serde_json::Value::Object(map)) => map.clone(),
         Some(_) => return Err(ApiError::bad_request("工作流变量必须是对象")),
     };
-    let variable_specs = workflow::parse_variables(&wf)?;
+    let mut variable_specs = workflow::parse_variables(&wf)?;
+    collect_snapshot_variables(&instance_stages, &mut variable_specs);
+    workflow::validate_variables(&variable_specs).map_err(ApiError::bad_request)?;
     let workflow_keys: HashSet<&str> = variable_specs
         .iter()
         .map(|variable| variable.key.as_str())
@@ -289,7 +443,8 @@ async fn run(
         name: wf.name.clone(),
         description: wf.description.clone(),
         variables: variable_specs,
-        stages: stages.clone(),
+        lanes,
+        stages: instance_stages,
     };
     let snapshot_json = serde_json::to_string(&snapshot).unwrap_or_else(|_| "{}".into());
     let title_source = body

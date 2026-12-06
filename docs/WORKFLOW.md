@@ -13,12 +13,14 @@
 | `name` / `description`      | TEXT                                         | 模板名 / 说明            |
 | `variables`                 | TEXT NOT NULL DEFAULT `'[]'`                 | 发起变量（JSON，见 §3）  |
 | `stages`                    | TEXT NOT NULL DEFAULT `'[]'`                 | 节点数组（JSON，见 1.2） |
+| `lanes`                     | TEXT NOT NULL DEFAULT `'[]'`                 | 横向泳道（JSON，见 1.2） |
 | `created_at` / `updated_at` | TEXT                                         | `crate::now()` 格式      |
 
-节点有两类：
+节点有三类：
 
 - `agent`：绑定智能体与项目，实际创建 Run 执行。
 - `condition`：不绑定智能体；读取任务发起变量，写入 `skipped` Run 与求值事件，只放行命中分支。
+- `workflow`：嵌入子工作流；画布可折叠为缩略概要或展开预览，执行时作为父容器屏障等待内部节点全部完成。
 
 ### 1.2 节点 `StageSpec`
 
@@ -30,7 +32,10 @@
   "projectId": "uuid|null",     // null = 继承任务主项目
   "promptAppend": "只改 proto/**",
   "dependsOn": [],              // 空数组 = 入口节点
-  "kind": "agent",              // agent | condition
+  "kind": "agent",              // agent | condition | workflow
+  "laneId": "lane-build",       // 可选，所属横向泳道
+  "workflowId": null,          // workflow 节点引用的子模板
+  "expanded": false,            // workflow 节点是否展开画布预览
   "condition": null,            // condition 节点的判断式
   "cases": {},                  // condition 节点：{ "true": key, "false": key }
   "when": "tag:backend",        // agent 节点可选，见 §4
@@ -47,10 +52,12 @@
 4. `agentId` 必须属于同一工作区；`maxRetries` 若提供必须在 0-5 之间。
 5. 发起变量 key 唯一、仅含字母/数字/下划线且不能以数字开头；选项型变量的默认值必须属于选项。
 6. `condition` 节点必须配置 `condition`；其 `cases` 仅允许 `true` / `false` 端口，目标必须存在且不能指向自身。`agent` 节点必须绑定智能体。
+7. 泳道 id 唯一、名称不可为空；节点的 `laneId` 必须指向已定义泳道。泳道只影响展示和自动布局，不改变 DAG 执行语义。
+8. `workflow` 节点必须引用同工作区模板，禁止自引用和跨模板循环嵌套；被引用的模板不能直接删除。
 
 ### 1.3 `tasks.workflow_snapshot`（实例快照）
 
-发起任务时保存 `{ name, description, variables, stages }` JSON。运行中的任务、任务详情、返工与收敛只读取快照；模板编辑/删除不影响已有实例。旧任务快照为空时回退读取当前模板。
+发起任务时保存 `{ name, description, variables, lanes, stages }` JSON。`workflow` 节点会递归嵌入子工作流快照，保证模板编辑/删除不影响已有实例；发起变量按父子模板合并，同名变量以父模板定义优先。运行中的任务、任务详情、返工与收敛只读取快照；旧任务快照为空时回退读取当前模板。
 
 ### 1.4 `runs`（节点执行实例）
 
@@ -109,6 +116,7 @@ for 节点 in 模板顺序:
 ```
 
 - **并行度由 DAG 结构决定**：同一时刻可运行的节点全部派发，没有并行配置项。
+- **子工作流**：执行时展开为命名空间内部节点（如 `sub--child-a`），并保留 `sub` 父容器。内部入口依赖父容器；父容器在内部汇点全部完成后写入 `finished`，父流程下游随后继续。条件分支、重试、返工和交付均复用现有 Run 机制。
 - **条件节点**：`kind=condition` 依据本次任务 `workflow_inputs` 求值，原子写入 `skipped` Run、`workflow.condition_evaluated` 与未命中分支的独占下游跳过状态。条件节点自身作为其他条件分支目标时，同样必须先通过上游端口门控。
 - 触发时机：任务认领后、任一 run 结束后、`skip` / `rewind` 后、以及每 2s 的 `workflow_tick` 兜底（只处理 `in_progress` 且 `workflow_id IS NOT NULL` 的任务）。
 - 唯一的并发限制来自执行侧：每个智能体的 `agents.max_concurrent`（按 `runs.status='running'` 计数）。
@@ -156,7 +164,7 @@ for 节点 in 模板顺序:
 }
 ```
 
-- 发起接口提交 `variables: { goal: "登录" }`；后端补默认值、校验必填/选项/未知 key。
+- 发起接口提交 `variables: { goal: "登录" }`；后端补默认值、校验必填/选项/未知 key。子工作流变量会递归合并到发起校验与输入中。
 - 任务标题、内容、标签和节点的 `promptAppend` 支持 `{{key}}` 替换。
 - `when` 的 `var:key=value` 优先读取结构化变量；旧任务回退解析正文。
 - 变量值按字符串持久化，便于条件判断和模板渲染。
@@ -231,7 +239,7 @@ for 节点 in 模板顺序:
 
 ## 8. 前端
 
-- **工作流页** `/ws/:wsId/workflows`：最近实例、模板复制、模板列表、无限画布创建/编辑（节点坐标可正负、平移/缩放/适应画布；支持智能体节点与逻辑判断节点、TRUE/FALSE 分支连线、普通依赖、自动布局；节点属性编辑 key/名称/智能体/项目/`when`/重试上限/追加提示词，或条件与分支；侧栏维护发起变量）、动态「一句话发起」（标题 + 内容 + 变量 + 目标项目 + 标签 + 优先级）。
+- **工作流页** `/ws/:wsId/workflows`：最近实例、模板复制、模板列表、无限画布创建/编辑（节点坐标可正负、平移/缩放/适应画布；支持智能体节点、逻辑判断节点与子工作流节点、TRUE/FALSE 分支连线、普通依赖、按泳道自动布局；横向泳道用于划分阶段，节点可拖拽换道；子工作流可折叠为缩略概要或展开预览；节点属性编辑 key/名称/泳道/智能体/项目/`when`/重试上限/追加提示词，或条件与分支；侧栏维护泳道与发起变量）、动态「一句话发起」（标题 + 内容 + 父子变量 + 目标项目 + 标签 + 优先级）。
 - **看板**：任务卡显示工作流名 chip（`workflowName` 由前端用模板列表映射）。
 - **任务详情**：有 `workflowId` 时多一个「流程」页签：
   - 按层展示节点（依赖 → 下游），每节点 chip：`pending / running / succeeded / failed / skipped`；
@@ -247,5 +255,6 @@ for 节点 in 模板顺序:
 - `0004_drop_max_parallel.sql`：删除 `workflows.max_parallel`（并行度改由 DAG 结构决定）。
 - `0006_workflow_inputs.sql`：新增 `workflows.variables` 与 `tasks.workflow_inputs`，支持参数化发起。
 - `0009_workflow_snapshots.sql`：新增 `tasks.workflow_snapshot`，固定工作流实例定义。
+- `0011_workflow_lanes.sql`：新增 `workflows.lanes`，支持横向阶段泳道。
 - 非工作流任务完全走原路径：单 Run、任务级租约、`tasks.pr_url` 交付字段保持不变。
 - 工作流任务的 `tasks.branch` 仅用于主项目汇点展示；真实分支在 `runs.branch` 与 `deliveries.branch`。

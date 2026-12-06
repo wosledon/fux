@@ -62,6 +62,7 @@ import {
   type Project,
   type Envelope,
   type Workflow,
+  type WorkflowLane,
   type WorkflowStage,
   type Delivery,
   type Agent,
@@ -77,7 +78,7 @@ import {
   useToast,
   type ToolCallView,
 } from '../ui'
-import WorkflowCanvas, { autoLayout, NODE_H_STATUS } from './WorkflowCanvas'
+import WorkflowCanvas, { autoLayout, laneLayout, NODE_H_STATUS, stageSize } from './WorkflowCanvas'
 import { alpha, useTheme } from '@mui/material/styles'
 import { MONO_FONT } from '../theme'
 
@@ -2418,10 +2419,12 @@ function WorkflowStatusPanel({
   onDetail: () => void
 }) {
   const [open, setOpen] = useState(taskStatus === 'in_progress' || taskStatus === 'blocked')
+  const lanes = useMemo(() => parseJson<WorkflowLane[]>(workflow.lanes, []), [workflow.lanes])
   const stages = useMemo(
-    () => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, [])),
-    [workflow.stages],
+    () => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, []), lanes),
+    [workflow.stages, lanes],
   )
+  const laneBands = useMemo(() => laneLayout(lanes, stages), [lanes, stages])
   const { statusOf, metaOf } = useStageStatus(runs)
   const done = stages.filter((s) => ['succeeded', 'skipped'].includes(statusOf(s.key))).length
   const failed = stages.some((s) => ['failed', 'cancelled'].includes(statusOf(s.key)))
@@ -2442,8 +2445,15 @@ function WorkflowStatusPanel({
     : allDone
       ? 'success'
       : 'primary'
-  const contentBottom = Math.max(0, ...stages.map((s) => (s.y ?? 0) + NODE_H_STATUS))
-  const canvasHeight = Math.min(440, Math.max(260, contentBottom + 80))
+  const contentBottom = Math.max(
+    0,
+    ...stages.map(
+      (stage) =>
+        (stage.y ?? 0) + (stage.kind === 'workflow' ? stageSize(stage).height : NODE_H_STATUS),
+    ),
+    ...laneBands.map((band) => band.top + band.height),
+  )
+  const canvasHeight = Math.min(520, Math.max(260, contentBottom + 80))
   return (
     <Paper
       elevation={0}
@@ -2542,6 +2552,7 @@ function WorkflowStatusPanel({
             <WorkflowCanvas
               readonly
               stages={stages}
+              lanes={lanes}
               agents={agents}
               projects={projects}
               selected={null}
@@ -2694,9 +2705,10 @@ function WorkflowFlowPanel({
   onRewind: (key: string) => void
   onSkip: (key: string) => void
 }) {
+  const lanes = useMemo(() => parseJson<WorkflowLane[]>(workflow.lanes, []), [workflow.lanes])
   const stages = useMemo(
-    () => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, [])),
-    [workflow.stages],
+    () => autoLayout(parseJson<WorkflowStage[]>(workflow.stages, []), lanes),
+    [workflow.stages, lanes],
   )
   const inputs = useMemo(
     () => parseJson<Record<string, string>>(workflowInputs, {}),
@@ -2752,6 +2764,7 @@ function WorkflowFlowPanel({
         <WorkflowCanvas
           readonly
           stages={stages}
+          lanes={lanes}
           agents={agents}
           projects={projects}
           selected={null}

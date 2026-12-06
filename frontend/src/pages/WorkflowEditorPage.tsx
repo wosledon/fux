@@ -20,6 +20,7 @@ import {
   ListItemButton,
   ListItemText,
   MenuItem,
+  Paper,
   Stack,
   TextField,
   Tooltip,
@@ -35,6 +36,7 @@ import CallSplitIcon from '@mui/icons-material/CallSplit'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import PsychologyIcon from '@mui/icons-material/Psychology'
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
+import ViewWeekIcon from '@mui/icons-material/ViewWeek'
 import {
   get,
   post,
@@ -44,6 +46,7 @@ import {
   type WorkflowStage,
   type WorkflowVariable,
   type WorkflowStageKind,
+  type WorkflowLane,
   type Agent,
   type Project,
 } from '../api'
@@ -51,14 +54,23 @@ import type { WsCtx } from './WorkspaceLayout'
 import { useConfirm, useToast } from '../ui'
 import { MONO_FONT } from '../theme'
 import WorkflowCanvasEditor from './WorkflowCanvasEditor'
-import { NODE_H, NODE_W, normalizeStages, reaches } from './WorkflowCanvas'
+import {
+  LANE_LABEL_WIDTH,
+  NODE_H,
+  NODE_W,
+  laneLayout,
+  normalizeStages,
+  reaches,
+  stageSize,
+} from './WorkflowCanvas'
 
 const snap = (
   name: string,
   description: string,
   variables: WorkflowVariable[],
   stages: WorkflowStage[],
-) => JSON.stringify({ name, description, variables, stages: normalizeStages(stages) })
+  lanes: WorkflowLane[],
+) => JSON.stringify({ name, description, variables, stages: normalizeStages(stages), lanes })
 
 export default function WorkflowEditorPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -76,6 +88,7 @@ export default function WorkflowEditorPage() {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [variables, setVariables] = useState<WorkflowVariable[]>([])
+  const [lanes, setLanes] = useState<WorkflowLane[]>([])
   const [stages, setStages] = useState<WorkflowStage[]>([])
   const [selected, setSelected] = useState<string | null>(null)
   const [initializedFor, setInitializedFor] = useState<string | null>(null)
@@ -103,6 +116,10 @@ export default function WorkflowEditorPage() {
     queryKey: ['projects', wsId],
     queryFn: () => get<Project[]>(`/workspaces/${wsId}/projects`),
   })
+  const { data: workflows = [] } = useQuery({
+    queryKey: ['workflows', wsId],
+    queryFn: () => get<Workflow[]>(`/workspaces/${wsId}/workflows`),
+  })
 
   const editorKey = wfId ?? 'new'
 
@@ -114,7 +131,13 @@ export default function WorkflowEditorPage() {
     const initName = isNew ? '' : workflow?.name || ''
     const initDesc = isNew ? '' : workflow?.description || ''
     const initVariables = isNew ? [] : parseJson<WorkflowVariable[]>(workflow?.variables, [])
-    const initStages: WorkflowStage[] = isNew
+    const parsedLanes = isNew
+      ? [{ id: 'lane-1', name: '阶段 1' }]
+      : parseJson<WorkflowLane[]>(workflow?.lanes, [])
+    const initLanes: WorkflowLane[] = parsedLanes.length
+      ? parsedLanes
+      : [{ id: 'lane-1', name: '默认阶段' }]
+    const rawStages: WorkflowStage[] = isNew
       ? agents.length > 0
         ? [
             {
@@ -123,25 +146,61 @@ export default function WorkflowEditorPage() {
               agentId: agents[0].id,
               dependsOn: [],
               maxRetries: 2,
-              x: 48,
-              y: 48,
+              x: LANE_LABEL_WIDTH + 24,
+              y: 96,
             },
           ]
         : []
       : normalizeStages(parseJson<WorkflowStage[]>(workflow?.stages, []))
+    const initStages = rawStages.map((stage) => ({
+      ...stage,
+      laneId: stage.laneId || initLanes[0]?.id,
+    }))
     setName(initName)
     setDescription(initDesc)
     setVariables(initVariables)
+    setLanes(initLanes)
     setStages(initStages)
     setSelected(null)
-    baselineRef.current = snap(initName, initDesc, initVariables, initStages)
+    baselineRef.current = snap(initName, initDesc, initVariables, initStages, initLanes)
     setInitializedFor(editorKey)
   }, [initializedFor, editorKey, isNew, workflow, agents, agentsFetched])
+
+  const laneTops = useMemo(
+    () =>
+      Object.fromEntries(laneLayout(lanes, stages).map((lane) => [lane.id, lane.top])) as Record<
+        string,
+        number
+      >,
+    [lanes, stages],
+  )
+  const laneTopsKey = JSON.stringify(laneTops)
+  const previousLaneTopsRef = useRef<Record<string, number>>({})
+
+  useEffect(() => {
+    const current = JSON.parse(laneTopsKey) as Record<string, number>
+    const previous = previousLaneTopsRef.current
+    if (Object.keys(previous).length > 0) {
+      setStages((currentStages) => {
+        let changed = false
+        const next = currentStages.map((stage) => {
+          if (!stage.laneId) return stage
+          const before = previous[stage.laneId]
+          const after = current[stage.laneId]
+          if (before == null || after == null || before === after) return stage
+          changed = true
+          return { ...stage, y: (stage.y ?? 0) + after - before }
+        })
+        return changed ? next : currentStages
+      })
+    }
+    previousLaneTopsRef.current = current
+  }, [laneTopsKey])
 
   const sel = stages.find((stage) => stage.key === selected) || null
   const dirty =
     initializedFor === editorKey &&
-    snap(name, description, variables, stages) !== baselineRef.current
+    snap(name, description, variables, stages, lanes) !== baselineRef.current
 
   useEffect(() => {
     if (!dirty) return
@@ -154,14 +213,34 @@ export default function WorkflowEditorPage() {
 
   const issues = useMemo(() => {
     const next: string[] = []
+    const laneIds = new Set<string>()
+    const laneNames = new Set<string>()
+    for (const lane of lanes) {
+      if (!/^[a-z0-9-]{1,40}$/.test(lane.id))
+        next.push(`泳道「${lane.name || lane.id}」的 id 不合法`)
+      else if (laneIds.has(lane.id)) next.push(`泳道 id 重复：${lane.id}`)
+      else laneIds.add(lane.id)
+      if (!lane.name.trim()) next.push(`泳道「${lane.id}」缺少名称`)
+      else if (laneNames.has(lane.name.trim())) next.push(`泳道名称重复：${lane.name}`)
+      else laneNames.add(lane.name.trim())
+    }
     const keyCount = new Map<string, number>()
     for (const stage of stages) keyCount.set(stage.key, (keyCount.get(stage.key) || 0) + 1)
     for (const stage of stages) {
       if (!/^[a-z0-9-]{1,40}$/.test(stage.key))
         next.push(`节点「${stage.name || stage.key}」的 key 不合法（小写字母/数字/连字符）`)
       else if ((keyCount.get(stage.key) || 0) > 1) next.push(`key 重复：${stage.key}`)
-      if (stage.kind !== 'condition' && !stage.agentId)
+      if (stage.kind !== 'condition' && stage.kind !== 'workflow' && !stage.agentId)
         next.push(`节点「${stage.name || stage.key}」未绑定智能体`)
+      if (stage.kind === 'workflow') {
+        if (!stage.workflowId) next.push(`子工作流节点「${stage.name || stage.key}」尚未选择工作流`)
+        else if (stage.workflowId === wfId)
+          next.push(`节点「${stage.name || stage.key}」不能嵌入自身`)
+        else if (!workflows.some((workflow) => workflow.id === stage.workflowId))
+          next.push(`节点「${stage.name || stage.key}」引用的子工作流不存在`)
+      }
+      if (stage.laneId && !laneIds.has(stage.laneId))
+        next.push(`节点「${stage.name || stage.key}」归属了不存在的泳道`)
       if (stage.kind === 'condition' && !stage.condition?.left.trim())
         next.push(`逻辑节点「${stage.name || stage.key}」未配置左侧变量`)
       if (
@@ -203,13 +282,23 @@ export default function WorkflowEditorPage() {
     }
     if (stages.length === 0) next.push('工作流至少需要一个节点')
     return next
-  }, [stages, variables])
+  }, [lanes, stages, variables, workflows, wfId])
 
   const update = (key: string, patchStage: Partial<WorkflowStage>) => {
     setStages((current) =>
       current.map((stage) => (stage.key === key ? { ...stage, ...patchStage } : stage)),
     )
     if (patchStage.key) setSelected(patchStage.key)
+  }
+
+  const changeLanes = (next: WorkflowLane[]) => {
+    const nextIds = new Set(next.map((lane) => lane.id))
+    setStages((current) =>
+      current.map((stage) =>
+        stage.laneId && !nextIds.has(stage.laneId) ? { ...stage, laneId: undefined } : stage,
+      ),
+    )
+    setLanes(next)
   }
 
   const removeNode = (key: string) => {
@@ -241,20 +330,26 @@ export default function WorkflowEditorPage() {
   const addNode = (kind: WorkflowStageKind, sourceKey?: string, branch?: 'true' | 'false') => {
     const key = nextNodeKey(stages)
     const source = sourceKey ? stages.find((stage) => stage.key === sourceKey) : undefined
-    const sourcePos = source ? { x: source.x ?? 48, y: source.y ?? 48 } : { x: 48, y: 48 }
-    let position = source ? { x: sourcePos.x + NODE_W + 96, y: sourcePos.y } : { x: 48, y: 48 }
+    const laneId = source?.laneId || lanes[0]?.id
+    const lane = laneLayout(lanes, stages).find((candidate) => candidate.id === laneId)
+    const sourcePos = source ? { x: source.x ?? 48, y: source.y ?? 48 } : null
+    const sourceSize = source ? stageSize(source) : { width: NODE_W, height: NODE_H }
+    let position = sourcePos
+      ? { x: sourcePos.x + sourceSize.width + 96, y: sourcePos.y }
+      : { x: LANE_LABEL_WIDTH + 24, y: (lane?.top ?? 48) + 48 }
     for (let attempt = 0; attempt <= stages.length; attempt++) {
       const collision = stages.some((stage) => {
         const current = { x: stage.x ?? 48, y: stage.y ?? 48 }
+        const size = stageSize(stage)
         return (
-          position.x < current.x + NODE_W + 24 &&
-          position.x + NODE_W + 24 > current.x &&
-          position.y < current.y + NODE_H + 24 &&
-          position.y + NODE_H + 24 > current.y
+          position.x < current.x + size.width + 24 &&
+          position.x + sourceSize.width + 24 > current.x &&
+          position.y < current.y + size.height + 24 &&
+          position.y + sourceSize.height + 24 > current.y
         )
       })
       if (!collision) break
-      position = { x: position.x, y: position.y + NODE_H + 32 }
+      position = { x: position.x, y: position.y + sourceSize.height + 32 }
     }
 
     const node: WorkflowStage =
@@ -263,20 +358,34 @@ export default function WorkflowEditorPage() {
             key,
             name: `逻辑判断 ${stages.length + 1}`,
             kind: 'condition',
+            laneId,
             agentId: '',
             dependsOn: source && !branch ? [source.key] : [],
             condition: { left: '', op: 'eq' },
             cases: {},
             ...position,
           }
-        : {
-            key,
-            name: `节点 ${stages.length + 1}`,
-            agentId: agents[0]?.id || '',
-            dependsOn: source && !branch ? [source.key] : [],
-            maxRetries: 2,
-            ...position,
-          }
+        : kind === 'workflow'
+          ? {
+              key,
+              name: `子工作流 ${stages.length + 1}`,
+              kind: 'workflow',
+              laneId,
+              workflowId: workflows.find((candidate) => candidate.id !== wfId)?.id || '',
+              expanded: false,
+              agentId: '',
+              dependsOn: source && !branch ? [source.key] : [],
+              ...position,
+            }
+          : {
+              key,
+              name: `节点 ${stages.length + 1}`,
+              laneId,
+              agentId: agents[0]?.id || '',
+              dependsOn: source && !branch ? [source.key] : [],
+              maxRetries: 2,
+              ...position,
+            }
 
     let next = [...stages, node]
     if (source && branch) {
@@ -309,7 +418,13 @@ export default function WorkflowEditorPage() {
     setBusy(true)
     setErr('')
     try {
-      const body = { name: name.trim(), description, variables, stages: normalizeStages(stages) }
+      const body = {
+        name: name.trim(),
+        description,
+        variables,
+        stages: normalizeStages(stages),
+        lanes,
+      }
       if (isNew) await post(`/workspaces/${wsId}/workflows`, body)
       else await patch(`/workflows/${wfId}`, body)
       await qc.invalidateQueries({ queryKey: ['workflows', wsId] })
@@ -373,8 +488,10 @@ export default function WorkflowEditorPage() {
   const nodeList = (
     <NodeList
       stages={stages}
+      lanes={lanes}
       agents={agents}
       projects={projects}
+      workflows={workflows}
       selected={selected}
       onSelect={selectNode}
       onAddNode={addNode}
@@ -384,8 +501,11 @@ export default function WorkflowEditorPage() {
     <NodeInspector
       stage={sel}
       stages={stages}
+      lanes={lanes}
       agents={agents}
       projects={projects}
+      workflows={workflows}
+      currentWorkflowId={wfId}
       onChange={update}
       onRemove={removeNode}
     />
@@ -395,6 +515,7 @@ export default function WorkflowEditorPage() {
       description={description}
       variables={variables}
       stages={stages}
+      lanes={lanes}
       onDescriptionChange={setDescription}
       onOpenSettings={() => setSettingsOpen(true)}
       onSelect={selectNode}
@@ -437,6 +558,7 @@ export default function WorkflowEditorPage() {
           />
         </Box>
         <Chip size="small" variant="outlined" label={`${stages.length} 节点`} />
+        <Chip size="small" variant="outlined" label={`${lanes.length} 泳道`} />
         {variables.length > 0 && (
           <Chip size="small" variant="outlined" label={`${variables.length} 变量`} />
         )}
@@ -501,6 +623,8 @@ export default function WorkflowEditorPage() {
           <WorkflowCanvasEditor
             key={editorKey}
             stages={stages}
+            lanes={lanes}
+            workflows={workflows}
             agents={agents}
             projects={projects}
             selected={selected}
@@ -559,6 +683,13 @@ export default function WorkflowEditorPage() {
             <Divider />
             <Box>
               <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5 }}>
+                阶段泳道
+              </Typography>
+              <LaneEditor lanes={lanes} onChange={changeLanes} />
+            </Box>
+            <Divider />
+            <Box>
+              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5 }}>
                 发起变量
               </Typography>
               <VariableEditor variables={variables} onChange={setVariables} />
@@ -577,19 +708,25 @@ export default function WorkflowEditorPage() {
 
 function NodeList({
   stages,
+  lanes,
   agents,
   projects,
+  workflows,
   selected,
   onSelect,
   onAddNode,
 }: {
   stages: WorkflowStage[]
+  lanes: WorkflowLane[]
   agents: Agent[]
   projects: Project[]
+  workflows: Workflow[]
   selected: string | null
   onSelect: (key: string | null) => void
   onAddNode: (kind: WorkflowStageKind, sourceKey?: string, branch?: 'true' | 'false') => void
 }) {
+  const groups = lanes.length ? lanes : [{ id: '', name: '未分组' }]
+  const unassigned = stages.filter((stage) => !stage.laneId)
   return (
     <Box
       sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'background.paper' }}
@@ -604,7 +741,7 @@ function NodeList({
             {stages.length}
           </Typography>
         </Stack>
-        <Stack direction="row" spacing={0.75} sx={{ mt: 1.25 }}>
+        <Stack direction="row" spacing={0.75} sx={{ mt: 1.25, flexWrap: 'wrap' }}>
           <Button
             size="small"
             startIcon={<PsychologyIcon />}
@@ -616,79 +753,132 @@ function NodeList({
           <Button size="small" startIcon={<CallSplitIcon />} onClick={() => onAddNode('condition')}>
             逻辑
           </Button>
+          <Button
+            size="small"
+            startIcon={<AccountTreeIcon />}
+            disabled={workflows.length === 0}
+            onClick={() => onAddNode('workflow')}
+          >
+            子流程
+          </Button>
         </Stack>
       </Box>
       <List dense sx={{ flexGrow: 1, overflowY: 'auto', py: 1 }}>
-        {stages.map((stage, index) => {
-          const condition = stage.kind === 'condition'
-          const agentName = agents.find((agent) => agent.id === stage.agentId)?.name || '未绑定'
-          const projectName =
-            projects.find((project) => project.id === stage.projectId)?.name || '继承主项目'
+        {groups.map((lane) => {
+          const laneStages = stages.filter((stage) => stage.laneId === lane.id)
           return (
-            <ListItemButton
-              key={stage.key}
-              selected={selected === stage.key}
-              onClick={() => onSelect(stage.key)}
-              sx={{ alignItems: 'flex-start', py: 1.25 }}
-            >
-              <Box
-                sx={{
-                  width: 26,
-                  height: 26,
-                  mr: 1.25,
-                  mt: 0.15,
-                  border: '1px solid',
-                  borderColor: condition ? 'secondary.main' : 'primary.main',
-                  color: condition ? 'secondary.main' : 'primary.main',
-                  display: 'grid',
-                  placeItems: 'center',
-                  flexShrink: 0,
-                  fontFamily: MONO_FONT,
-                  fontSize: 10,
-                  fontWeight: 700,
-                }}
-              >
-                {String(index + 1).padStart(2, '0')}
-              </Box>
-              <ListItemText
-                primary={stage.name || stage.key}
-                primaryTypographyProps={{ noWrap: true, fontSize: 13, fontWeight: 600 }}
-                secondary={
-                  <Box component="span" sx={{ display: 'block', mt: 0.35 }}>
-                    <Typography
-                      component="span"
-                      variant="caption"
-                      color="text.secondary"
-                      noWrap
-                      display="block"
-                      sx={{ fontFamily: MONO_FONT }}
+            <Box key={lane.id || 'unassigned'}>
+              <Stack direction="row" spacing={0.75} alignItems="center" sx={{ px: 2, py: 0.75 }}>
+                <ViewWeekIcon sx={{ fontSize: 14, color: 'text.secondary' }} />
+                <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }} noWrap>
+                  {lane.name}
+                </Typography>
+                <Typography sx={{ fontFamily: MONO_FONT, fontSize: 10, color: 'text.secondary' }}>
+                  {laneStages.length}
+                </Typography>
+              </Stack>
+              {laneStages.map((stage) => {
+                const index = stages.indexOf(stage)
+                const condition = stage.kind === 'condition'
+                const subworkflow = stage.kind === 'workflow'
+                const agentName =
+                  agents.find((agent) => agent.id === stage.agentId)?.name || '未绑定'
+                const projectName =
+                  projects.find((project) => project.id === stage.projectId)?.name || '继承主项目'
+                const workflowName =
+                  workflows.find((workflow) => workflow.id === stage.workflowId)?.name || '未选择'
+                return (
+                  <ListItemButton
+                    key={stage.key}
+                    selected={selected === stage.key}
+                    onClick={() => onSelect(stage.key)}
+                    sx={{ alignItems: 'flex-start', py: 1.25 }}
+                  >
+                    <Box
+                      sx={{
+                        width: 26,
+                        height: 26,
+                        mr: 1.25,
+                        mt: 0.15,
+                        border: '1px solid',
+                        borderColor: condition
+                          ? 'secondary.main'
+                          : subworkflow
+                            ? 'info.main'
+                            : 'primary.main',
+                        color: condition
+                          ? 'secondary.main'
+                          : subworkflow
+                            ? 'info.main'
+                            : 'primary.main',
+                        display: 'grid',
+                        placeItems: 'center',
+                        flexShrink: 0,
+                        fontFamily: MONO_FONT,
+                        fontSize: 10,
+                        fontWeight: 700,
+                      }}
                     >
-                      {stage.key}
-                    </Typography>
-                    <Typography
-                      component="span"
-                      variant="caption"
-                      color="text.secondary"
-                      noWrap
-                      display="block"
-                    >
-                      {condition ? '逻辑判断' : `${agentName} · ${projectName}`}
-                    </Typography>
-                  </Box>
-                }
-              />
-            </ListItemButton>
+                      {String(index + 1).padStart(2, '0')}
+                    </Box>
+                    <ListItemText
+                      primary={stage.name || stage.key}
+                      primaryTypographyProps={{ noWrap: true, fontSize: 13, fontWeight: 600 }}
+                      secondary={
+                        <Box component="span" sx={{ display: 'block', mt: 0.35 }}>
+                          <Typography
+                            component="span"
+                            variant="caption"
+                            color="text.secondary"
+                            noWrap
+                            display="block"
+                            sx={{ fontFamily: MONO_FONT }}
+                          >
+                            {stage.key}
+                          </Typography>
+                          <Typography
+                            component="span"
+                            variant="caption"
+                            color="text.secondary"
+                            noWrap
+                            display="block"
+                          >
+                            {condition
+                              ? '逻辑判断'
+                              : subworkflow
+                                ? `子流程 · ${workflowName}`
+                                : `${agentName} · ${projectName}`}
+                          </Typography>
+                        </Box>
+                      }
+                    />
+                  </ListItemButton>
+                )
+              })}
+            </Box>
           )
         })}
+        {unassigned.length > 0 && (
+          <Box>
+            <Typography variant="caption" color="warning.main" sx={{ px: 2, py: 0.75 }}>
+              未分组节点
+            </Typography>
+            {unassigned.map((stage) => (
+              <ListItemButton key={stage.key} onClick={() => onSelect(stage.key)}>
+                <ListItemText primary={stage.name || stage.key} />
+              </ListItemButton>
+            ))}
+          </Box>
+        )}
         {stages.length === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ px: 2, py: 3 }}>
-            还没有节点。从上方添加智能体或逻辑节点。
+            还没有节点。从上方添加智能体、逻辑或子流程节点。
           </Typography>
         )}
       </List>
       <Box sx={{ px: 2, py: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
         <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.65 }}>
-          依赖满足的节点会自动并行执行。点击节点可在属性面板中配置执行项目和提示词。
+          泳道只负责阶段划分，依赖满足的节点仍会自动并行执行。
         </Typography>
       </Box>
     </Box>
@@ -698,20 +888,30 @@ function NodeList({
 function NodeInspector({
   stage,
   stages,
+  lanes,
   agents,
   projects,
+  workflows,
+  currentWorkflowId,
   onChange,
   onRemove,
 }: {
   stage: WorkflowStage
   stages: WorkflowStage[]
+  lanes: WorkflowLane[]
   agents: Agent[]
   projects: Project[]
+  workflows: Workflow[]
+  currentWorkflowId?: string
   onChange: (key: string, patch: Partial<WorkflowStage>) => void
   onRemove: (key: string) => void
 }) {
   const confirm = useConfirm()
   const condition = stage.kind === 'condition'
+  const subworkflow = stage.kind === 'workflow'
+  const childWorkflow = workflows.find((workflow) => workflow.id === stage.workflowId)
+  const childStages = parseJson<WorkflowStage[]>(childWorkflow?.stages, [])
+  const childLanes = parseJson<WorkflowLane[]>(childWorkflow?.lanes, [])
   const upstreamOptions = stages.filter(
     (candidate) =>
       candidate.key !== stage.key &&
@@ -732,9 +932,9 @@ function NodeInspector({
           </Typography>
           <Chip
             size="small"
-            color={condition ? 'secondary' : 'primary'}
+            color={condition ? 'secondary' : subworkflow ? 'info' : 'primary'}
             variant="outlined"
-            label={condition ? '逻辑判断' : '智能体执行'}
+            label={condition ? '逻辑判断' : subworkflow ? '子工作流' : '智能体执行'}
           />
         </Stack>
         <Typography variant="caption" color="text.secondary">
@@ -781,6 +981,20 @@ function NodeInspector({
         value={stage.name}
         onChange={(event) => onChange(stage.key, { name: event.target.value })}
       />
+      <TextField
+        size="small"
+        select
+        label="所属泳道"
+        value={stage.laneId || ''}
+        onChange={(event) => onChange(stage.key, { laneId: event.target.value || undefined })}
+      >
+        <MenuItem value="">未分组</MenuItem>
+        {lanes.map((lane) => (
+          <MenuItem key={lane.id} value={lane.id}>
+            {lane.name}
+          </MenuItem>
+        ))}
+      </TextField>
 
       {condition ? (
         <>
@@ -861,6 +1075,53 @@ function NodeInspector({
               ))}
             </Stack>
           </Box>
+        </>
+      ) : subworkflow ? (
+        <>
+          <Divider />
+          <TextField
+            size="small"
+            select
+            label="子工作流"
+            value={stage.workflowId || ''}
+            onChange={(event) =>
+              onChange(stage.key, { workflowId: event.target.value || undefined })
+            }
+          >
+            <MenuItem value="">请选择工作流</MenuItem>
+            {workflows
+              .filter((workflow) => workflow.id !== currentWorkflowId)
+              .map((workflow) => (
+                <MenuItem key={workflow.id} value={workflow.id}>
+                  {workflow.name}
+                </MenuItem>
+              ))}
+          </TextField>
+          <FormControlLabel
+            control={
+              <Checkbox
+                size="small"
+                checked={!!stage.expanded}
+                onChange={(event) => onChange(stage.key, { expanded: event.target.checked })}
+              />
+            }
+            label="在画布中展开预览"
+          />
+          {childWorkflow && (
+            <Paper variant="outlined" sx={{ p: 1.5, bgcolor: 'background.default' }}>
+              <Stack spacing={0.75}>
+                <Typography variant="body2" fontWeight={700} noWrap>
+                  {childWorkflow.name}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {childStages.length} 个节点 · {childLanes.length} 个泳道
+                </Typography>
+                <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.6 }}>
+                  发起时同名变量会自动传递；子流程内部节点并行执行，全部完成后父节点才继续。
+                </Typography>
+              </Stack>
+            </Paper>
+          )}
         </>
       ) : (
         <>
@@ -1005,6 +1266,7 @@ function WorkflowOverview({
   description,
   variables,
   stages,
+  lanes,
   onDescriptionChange,
   onOpenSettings,
   onSelect,
@@ -1013,19 +1275,13 @@ function WorkflowOverview({
   description: string
   variables: WorkflowVariable[]
   stages: WorkflowStage[]
+  lanes: WorkflowLane[]
   onDescriptionChange: (value: string) => void
   onOpenSettings: () => void
   onSelect: (key: string | null) => void
 }) {
   const conditionCount = stages.filter((stage) => stage.kind === 'condition').length
-  const entryCount = stages.filter(
-    (stage) =>
-      stage.dependsOn.length === 0 &&
-      !stages.some(
-        (source) =>
-          source.kind === 'condition' && Object.values(source.cases || {}).includes(stage.key),
-      ),
-  ).length
+  const subworkflowCount = stages.filter((stage) => stage.kind === 'workflow').length
   return (
     <Stack spacing={2.5} sx={{ p: 2.5 }}>
       <Box>
@@ -1040,13 +1296,14 @@ function WorkflowOverview({
       <Box
         sx={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+          gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
           border: '1px solid',
           borderColor: 'divider',
         }}
       >
         <OverviewMetric label="节点" value={stages.length} />
-        <OverviewMetric label="入口" value={entryCount} />
+        <OverviewMetric label="泳道" value={lanes.length} />
+        <OverviewMetric label="子流程" value={subworkflowCount} />
         <OverviewMetric label="逻辑" value={conditionCount} />
       </Box>
 
@@ -1059,6 +1316,37 @@ function WorkflowOverview({
         minRows={4}
         helperText="说明适用场景和产物交接方式。"
       />
+
+      <Box>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+          <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+            阶段泳道
+          </Typography>
+          <Button size="small" startIcon={<SettingsOutlinedIcon />} onClick={onOpenSettings}>
+            管理
+          </Button>
+        </Stack>
+        <Stack spacing={0.75}>
+          {lanes.map((lane, index) => (
+            <Box
+              key={lane.id}
+              sx={{ px: 1.25, py: 1, border: '1px solid', borderColor: 'divider' }}
+            >
+              <Stack direction="row" spacing={1} alignItems="center">
+                <Typography sx={{ fontFamily: MONO_FONT, fontSize: 10, color: 'text.secondary' }}>
+                  {String(index + 1).padStart(2, '0')}
+                </Typography>
+                <Typography variant="body2" fontWeight={600} sx={{ flexGrow: 1 }} noWrap>
+                  {lane.name}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {stages.filter((stage) => stage.laneId === lane.id).length} 节点
+                </Typography>
+              </Stack>
+            </Box>
+          ))}
+        </Stack>
+      </Box>
 
       <Box>
         <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
@@ -1144,6 +1432,88 @@ function OverviewMetric({ label, value }: { label: string; value: number }) {
       </Typography>
       <Typography sx={{ fontFamily: MONO_FONT, fontSize: 20, fontWeight: 700 }}>{value}</Typography>
     </Box>
+  )
+}
+
+function LaneEditor({
+  lanes,
+  onChange,
+}: {
+  lanes: WorkflowLane[]
+  onChange: (next: WorkflowLane[]) => void
+}) {
+  const move = (index: number, direction: -1 | 1) => {
+    const target = index + direction
+    if (target < 0 || target >= lanes.length) return
+    const next = lanes.slice()
+    ;[next[index], next[target]] = [next[target], next[index]]
+    onChange(next)
+  }
+  const add = () => {
+    let index = lanes.length + 1
+    while (lanes.some((lane) => lane.id === `lane-${index}`)) index += 1
+    onChange([...lanes, { id: `lane-${index}`, name: `阶段 ${lanes.length + 1}` }])
+  }
+  return (
+    <Stack spacing={1.25}>
+      {lanes.map((lane, index) => (
+        <Box key={lane.id} sx={{ p: 1.25, border: '1px solid', borderColor: 'divider' }}>
+          <Stack spacing={1.25}>
+            <Stack direction="row" spacing={0.75} alignItems="center">
+              <TextField
+                size="small"
+                label="泳道名称"
+                value={lane.name}
+                onChange={(event) =>
+                  onChange(
+                    lanes.map((current, currentIndex) =>
+                      currentIndex === index ? { ...current, name: event.target.value } : current,
+                    ),
+                  )
+                }
+                sx={{ flexGrow: 1 }}
+              />
+              <Button size="small" disabled={index === 0} onClick={() => move(index, -1)}>
+                上移
+              </Button>
+              <Button
+                size="small"
+                disabled={index === lanes.length - 1}
+                onClick={() => move(index, 1)}
+              >
+                下移
+              </Button>
+              <IconButton
+                size="small"
+                color="error"
+                aria-label={`删除泳道 ${lane.name}`}
+                disabled={lanes.length <= 1}
+                onClick={() => onChange(lanes.filter((_, currentIndex) => currentIndex !== index))}
+              >
+                <DeleteOutlineIcon sx={{ fontSize: 17 }} />
+              </IconButton>
+            </Stack>
+            <TextField
+              size="small"
+              label="说明（可选）"
+              value={lane.description || ''}
+              onChange={(event) =>
+                onChange(
+                  lanes.map((current, currentIndex) =>
+                    currentIndex === index
+                      ? { ...current, description: event.target.value || undefined }
+                      : current,
+                  ),
+                )
+              }
+            />
+          </Stack>
+        </Box>
+      ))}
+      <Button size="small" startIcon={<AddIcon />} onClick={add}>
+        添加泳道
+      </Button>
+    </Stack>
   )
 }
 

@@ -16,15 +16,35 @@ import AddIcon from '@mui/icons-material/Add'
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh'
 import CallSplitIcon from '@mui/icons-material/CallSplit'
 import FitScreenIcon from '@mui/icons-material/FitScreen'
+import AccountTreeIcon from '@mui/icons-material/AccountTree'
 import PsychologyIcon from '@mui/icons-material/Psychology'
 import ZoomInIcon from '@mui/icons-material/ZoomIn'
 import ZoomOutIcon from '@mui/icons-material/ZoomOut'
-import type { Agent, Project, WorkflowStage, WorkflowStageKind } from '../api'
+import ViewWeekIcon from '@mui/icons-material/ViewWeek'
+import type {
+  Agent,
+  Project,
+  Workflow,
+  WorkflowLane,
+  WorkflowStage,
+  WorkflowStageKind,
+} from '../api'
 import { MONO_FONT } from '../theme'
-import { NODE_H, NODE_W, autoLayout, portEdgeGeometry, reaches, stagePos } from './WorkflowCanvas'
+import {
+  LANE_LABEL_WIDTH,
+  autoLayout,
+  laneLayout,
+  portEdgeGeometry,
+  reaches,
+  stagePos,
+  stageSize,
+} from './WorkflowCanvas'
+import { SubworkflowBody, snapshotOfStage } from './WorkflowPreview'
 
 type Props = {
   stages: WorkflowStage[]
+  lanes: WorkflowLane[]
+  workflows: Workflow[]
   agents: Agent[]
   projects: Project[]
   selected: string | null
@@ -68,6 +88,8 @@ function previewPath(start: { x: number; y: number }, end: { x: number; y: numbe
 
 export default function WorkflowCanvasEditor({
   stages,
+  lanes,
+  workflows,
   agents,
   projects,
   selected,
@@ -103,14 +125,23 @@ export default function WorkflowCanvasEditor({
     return map
   }, [stages])
 
+  const laneBands = useMemo(() => laneLayout(lanes, stages), [lanes, stages])
   const world = useMemo(() => {
-    const points = stages.map((stage, index) => stagePos(stage, index))
+    const points = stages.map((stage, index) => ({
+      ...stagePos(stage, index),
+      ...stageSize(stage),
+    }))
     const minX = Math.min(0, ...points.map((point) => point.x)) - 480
-    const minY = Math.min(0, ...points.map((point) => point.y)) - 480
-    const maxX = Math.max(1600, ...points.map((point) => point.x + NODE_W + 480))
-    const maxY = Math.max(1000, ...points.map((point) => point.y + NODE_H + 480))
+    const minY =
+      Math.min(0, ...points.map((point) => point.y), ...laneBands.map((band) => band.top)) - 480
+    const maxX = Math.max(1600, ...points.map((point) => point.x + point.width + 480))
+    const maxY = Math.max(
+      1000,
+      ...points.map((point) => point.y + point.height + 480),
+      ...laneBands.map((band) => band.top + band.height + 480),
+    )
     return { minX, minY, width: maxX - minX, height: maxY - minY }
-  }, [stages])
+  }, [laneBands, stages])
 
   const updateView = useCallback((next: { x: number; y: number; zoom: number }) => {
     viewRef.current = next
@@ -158,11 +189,18 @@ export default function WorkflowCanvasEditor({
       if (!element || list.length === 0) return
       const rect = element.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return
-      const points = list.map((stage, index) => stagePos(stage, index))
-      const minX = Math.min(...points.map((point) => point.x))
-      const maxX = Math.max(...points.map((point) => point.x + NODE_W))
-      const minY = Math.min(...points.map((point) => point.y))
-      const maxY = Math.max(...points.map((point) => point.y + NODE_H))
+      const points = list.map((stage, index) => ({
+        ...stagePos(stage, index),
+        ...stageSize(stage),
+      }))
+      const bands = laneLayout(lanes, list)
+      const minX = Math.min(0, ...points.map((point) => point.x))
+      const maxX = Math.max(...points.map((point) => point.x + point.width))
+      const minY = Math.min(...points.map((point) => point.y), ...bands.map((band) => band.top))
+      const maxY = Math.max(
+        ...points.map((point) => point.y + point.height),
+        ...bands.map((band) => band.top + band.height),
+      )
       const pad = 56
       const zoom = clamp(
         Math.min(
@@ -179,7 +217,7 @@ export default function WorkflowCanvasEditor({
       })
       userMovedRef.current = false
     },
-    [updateView],
+    [lanes, updateView],
   )
 
   useEffect(() => {
@@ -247,11 +285,12 @@ export default function WorkflowCanvasEditor({
     for (let index = stagesRef.current.length - 1; index >= 0; index--) {
       const stage = stagesRef.current[index]
       const position = stagePos(stage, index)
+      const size = stageSize(stage)
       if (
         point.x >= position.x - padding &&
-        point.x <= position.x + NODE_W + padding &&
+        point.x <= position.x + size.width + padding &&
         point.y >= position.y - padding &&
-        point.y <= position.y + NODE_H + padding
+        point.y <= position.y + size.height + padding
       ) {
         return stage.key
       }
@@ -323,10 +362,14 @@ export default function WorkflowCanvasEditor({
   }
 
   const outputPortPoint = (key: string, branch?: 'true' | 'false') => {
+    const stage = stagesRef.current.find((candidate) => candidate.key === key)
     const position = positions.get(key)
-    return position
-      ? { x: position.x + NODE_W, y: position.y + NODE_H / 2 + branchOffset(branch) }
-      : null
+    if (!stage || !position) return null
+    const size = stageSize(stage)
+    return {
+      x: position.x + size.width,
+      y: position.y + size.height / 2 + branchOffset(branch),
+    }
   }
 
   const startConnection = (
@@ -389,14 +432,31 @@ export default function WorkflowCanvasEditor({
     if (!drag) return
     event.stopPropagation()
     const point = toWorld(event.clientX, event.clientY)
-    const x = Math.round((point.x - drag.dx) / 8) * 8
-    const y = Math.round((point.y - drag.dy) / 8) * 8
+    const stage = stagesRef.current.find((candidate) => candidate.key === drag.key)
     const current = positions.get(drag.key)
-    if (!current || (current.x === x && current.y === y)) return
+    if (!stage || !current) return
+    const size = stageSize(stage)
+    let x = Math.round((point.x - drag.dx) / 8) * 8
+    let y = Math.round((point.y - drag.dy) / 8) * 8
+    let laneId = stage.laneId
+    if (laneBands.length > 0) {
+      x = Math.max(LANE_LABEL_WIDTH + 16, x)
+      const centerY = y + size.height / 2
+      const band = laneBands.find(
+        (candidate) => centerY >= candidate.top && centerY <= candidate.top + candidate.height,
+      )
+      if (band) {
+        laneId = band.id
+        y = Math.max(band.top + 48, Math.min(band.top + band.height - size.height - 24, y))
+      }
+    }
+    if (current.x === x && current.y === y && stage.laneId === laneId) return
     drag.moved = true
     userMovedRef.current = true
     onChange(
-      stagesRef.current.map((stage) => (stage.key === drag.key ? { ...stage, x, y } : stage)),
+      stagesRef.current.map((candidate) =>
+        candidate.key === drag.key ? { ...candidate, x, y, laneId } : candidate,
+      ),
     )
   }
 
@@ -536,9 +596,17 @@ export default function WorkflowCanvasEditor({
         </Button>
         <Button
           size="small"
+          startIcon={<AccountTreeIcon />}
+          disabled={workflows.length === 0}
+          onClick={() => onAddNode('workflow')}
+        >
+          子工作流
+        </Button>
+        <Button
+          size="small"
           startIcon={<AutoFixHighIcon />}
           onClick={() => {
-            const next = autoLayout(stages)
+            const next = autoLayout(stages, lanes)
             onChange(next)
             requestAnimationFrame(() => fitTo(next))
           }}
@@ -588,6 +656,41 @@ export default function WorkflowCanvasEditor({
             transformOrigin: '0 0',
           }}
         >
+          {laneBands.map((band, index) => (
+            <Box
+              key={band.id}
+              sx={{
+                position: 'absolute',
+                left: 0,
+                top: band.top,
+                width: world.minX + world.width,
+                height: band.height,
+                border: '1px solid',
+                borderColor: 'divider',
+                bgcolor: alpha(theme.palette.primary.main, index % 2 === 0 ? 0.025 : 0.01),
+                pointerEvents: 'none',
+              }}
+            >
+              <Stack
+                direction="row"
+                spacing={0.75}
+                alignItems="center"
+                sx={{ position: 'absolute', left: 16, top: 14, width: LANE_LABEL_WIDTH - 24 }}
+              >
+                <ViewWeekIcon sx={{ fontSize: 15, color: 'text.secondary' }} />
+                <Typography variant="body2" fontWeight={700} noWrap sx={{ flexGrow: 1 }}>
+                  {band.name}
+                </Typography>
+              </Stack>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ position: 'absolute', left: 16, top: 38, width: LANE_LABEL_WIDTH - 24 }}
+              >
+                {stages.filter((stage) => stage.laneId === band.id).length} 个节点
+              </Typography>
+            </Box>
+          ))}
           <svg
             width={world.width}
             height={world.height}
@@ -616,11 +719,13 @@ export default function WorkflowCanvasEditor({
             {edges.map((edge) => {
               const from = positions.get(edge.from)!
               const to = positions.get(edge.to)!
+              const fromStage = stages.find((stage) => stage.key === edge.from)!
+              const toStage = stages.find((stage) => stage.key === edge.to)!
               const { d, labelX, labelY } = portEdgeGeometry(
                 from,
                 to,
-                NODE_W,
-                NODE_H,
+                stageSize(fromStage),
+                stageSize(toStage),
                 branchOffset(edge.branch),
               )
               const color =
@@ -679,20 +784,25 @@ export default function WorkflowCanvasEditor({
             })}
             {connection &&
               (() => {
+                const sourceStage = stages.find((stage) => stage.key === connection.from)
                 const source = positions.get(connection.from)
-                if (!source) return null
-                const target = connection.target ? positions.get(connection.target) : null
-                const preview = target
-                  ? portEdgeGeometry(
-                      source,
-                      target,
-                      NODE_W,
-                      NODE_H,
-                      branchOffset(connection.branch),
-                    )
-                  : {
-                      d: previewPath(connection.start, connection.current),
-                    }
+                if (!sourceStage || !source) return null
+                const targetStage = connection.target
+                  ? stages.find((stage) => stage.key === connection.target)
+                  : null
+                const target = targetStage ? positions.get(targetStage.key) : null
+                const preview =
+                  target && targetStage
+                    ? portEdgeGeometry(
+                        source,
+                        target,
+                        stageSize(sourceStage),
+                        stageSize(targetStage),
+                        branchOffset(connection.branch),
+                      )
+                    : {
+                        d: previewPath(connection.start, connection.current),
+                      }
                 const color = connection.target
                   ? connection.valid
                     ? theme.palette.success.main
@@ -742,6 +852,9 @@ export default function WorkflowCanvasEditor({
                   Object.values(source.cases || {}).includes(stage.key),
               )
             const condition = stage.kind === 'condition'
+            const subworkflow = stage.kind === 'workflow'
+            const size = stageSize(stage)
+            const snapshot = subworkflow ? snapshotOfStage(stage, workflows) : null
             return (
               <Paper
                 key={stage.key}
@@ -766,8 +879,8 @@ export default function WorkflowCanvasEditor({
                   position: 'absolute',
                   left: position.x,
                   top: position.y,
-                  width: NODE_W,
-                  height: NODE_H,
+                  width: size.width,
+                  height: size.height,
                   p: 1.5,
                   pr: 2.5,
                   borderRadius: 1,
@@ -785,7 +898,9 @@ export default function WorkflowCanvasEditor({
                         ? 'primary.main'
                         : condition
                           ? 'secondary.main'
-                          : 'divider',
+                          : subworkflow
+                            ? 'info.main'
+                            : 'divider',
                   boxShadow: isTarget
                     ? `0 0 0 5px ${alpha(
                         targetValid ? theme.palette.success.main : theme.palette.error.main,
@@ -799,7 +914,7 @@ export default function WorkflowCanvasEditor({
                         targetValid ? theme.palette.success.main : theme.palette.error.main,
                         0.06,
                       )
-                    : condition
+                    : condition || subworkflow
                       ? 'background.default'
                       : 'background.paper',
                   '&:hover': { borderColor: isSelected ? 'primary.main' : 'text.secondary' },
@@ -848,6 +963,8 @@ export default function WorkflowCanvasEditor({
                 <Stack direction="row" spacing={0.75} alignItems="center">
                   {condition ? (
                     <CallSplitIcon sx={{ fontSize: 15, color: 'secondary.main' }} />
+                  ) : subworkflow ? (
+                    <AccountTreeIcon sx={{ fontSize: 15, color: 'info.main' }} />
                   ) : (
                     <PsychologyIcon sx={{ fontSize: 15, color: 'primary.main' }} />
                   )}
@@ -864,31 +981,41 @@ export default function WorkflowCanvasEditor({
                 >
                   {stage.key}
                 </Typography>
-                <Typography
-                  variant="caption"
-                  color="text.secondary"
-                  display="block"
-                  noWrap
-                  sx={{ mt: 0.75 }}
-                >
-                  {condition ? conditionSummary(stage) : `${agentName} · ${projectName}`}
-                </Typography>
-                <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mt: 0.75 }}>
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    label={hasIncoming ? `${stage.dependsOn.length} 个上游` : '入口节点'}
-                    sx={{ height: 20, fontSize: 10 }}
+                {subworkflow ? (
+                  <SubworkflowBody
+                    snapshot={snapshot}
+                    expanded={!!stage.expanded}
+                    parentKey={stage.key}
                   />
-                  {stage.maxRetries != null && stage.maxRetries !== 2 && (
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      label={`重试 ${stage.maxRetries}`}
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                  )}
-                </Stack>
+                ) : (
+                  <>
+                    <Typography
+                      variant="caption"
+                      color="text.secondary"
+                      display="block"
+                      noWrap
+                      sx={{ mt: 0.75 }}
+                    >
+                      {condition ? conditionSummary(stage) : `${agentName} · ${projectName}`}
+                    </Typography>
+                    <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mt: 0.75 }}>
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label={hasIncoming ? `${stage.dependsOn.length} 个上游` : '入口节点'}
+                        sx={{ height: 20, fontSize: 10 }}
+                      />
+                      {stage.maxRetries != null && stage.maxRetries !== 2 && (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={`重试 ${stage.maxRetries}`}
+                          sx={{ height: 20, fontSize: 10 }}
+                        />
+                      )}
+                    </Stack>
+                  </>
+                )}
 
                 <Tooltip title={condition ? '添加下游节点' : '在节点后添加节点'} arrow>
                   <Box

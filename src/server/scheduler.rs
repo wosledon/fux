@@ -425,7 +425,11 @@ async fn dispatch_inner(
     let stage_spec = match &run.stage_key {
         Some(sk) => workflow::stages_of(state, &task)
             .await?
-            .and_then(|(_, stages)| stages.into_iter().find(|s| &s.key == sk)),
+            .and_then(|(_, stages)| {
+                workflow::execution_stages(&stages)
+                    .into_iter()
+                    .find(|s| &s.key == sk)
+            }),
         None => None,
     };
     let mut content = task.content.clone();

@@ -190,6 +190,7 @@ pub struct Workflow {
     pub description: String,
     pub variables: String,
     pub stages: String,
+    pub lanes: String,
     pub created_at: String,
     pub updated_at: String,
 }
