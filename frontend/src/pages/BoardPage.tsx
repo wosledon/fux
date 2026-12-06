@@ -28,6 +28,8 @@ import {
   MenuItem,
   Tooltip,
   InputAdornment,
+  Tabs,
+  Tab,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
@@ -57,6 +59,9 @@ import {
   type Project,
   type Agent,
   type Workflow,
+  type WorkflowLane,
+  type WorkflowStage,
+  type WorkflowVariable,
   type TaskType,
   type TaskTypeVariable,
   type TaskTypeDefaults,
@@ -824,11 +829,37 @@ export default function BoardPage() {
               label="项目"
               value={filterProject}
               onChange={(e) => setFilterProject(e.target.value)}
-              sx={{ width: 136, display: { xs: 'none', md: 'block' } }}
+              slotProps={{
+                select: {
+                  displayEmpty: true,
+                  inputProps: { 'aria-label': '项目筛选' },
+                  MenuProps: {
+                    PaperProps: { sx: { minWidth: 320 } },
+                  },
+                },
+              }}
+              sx={{
+                width: 240,
+                display: { xs: 'none', md: 'block' },
+                '& .MuiInputBase-root': {
+                  width: 240,
+                  maxWidth: 240,
+                  minWidth: 0,
+                },
+                '& .MuiSelect-select': {
+                  width: '100%',
+                  maxWidth: 240,
+                  minWidth: 0,
+                  boxSizing: 'border-box',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                },
+              }}
             >
               <MenuItem value="">全部项目</MenuItem>
               {projects.map((p) => (
-                <MenuItem key={p.id} value={p.id}>
+                <MenuItem key={p.id} value={p.id} title={p.name} sx={{ whiteSpace: 'nowrap' }}>
                   {p.name}
                 </MenuItem>
               ))}
@@ -949,11 +980,12 @@ export default function BoardPage() {
         boardId={boardId || ''}
         projects={projects}
         agents={agents}
+        workflows={workflows}
         types={types}
         lanes={lanes}
-        onCreated={() => {
+        onCreated={(kind) => {
           invalidate()
-          toast('任务已创建', 'success')
+          toast(kind === 'workflow' ? '工作流已发起' : '任务已创建', 'success')
         }}
       />
     </Box>
@@ -998,12 +1030,33 @@ function variablesOfType(type: TaskType): TaskTypeVariable[] {
   return variables
 }
 
+function collectWorkflowVariables(
+  workflow: Workflow,
+  workflows: Workflow[],
+  seen = new Set<string>(),
+): WorkflowVariable[] {
+  const variables = parseJson<WorkflowVariable[]>(workflow.variables, [])
+  if (seen.has(workflow.id)) return variables
+  seen.add(workflow.id)
+  const stages = parseJson<WorkflowStage[]>(workflow.stages, [])
+  for (const stage of stages) {
+    if (stage.kind !== 'workflow' || !stage.workflowId) continue
+    const child = workflows.find((candidate) => candidate.id === stage.workflowId)
+    if (!child) continue
+    for (const variable of collectWorkflowVariables(child, workflows, seen)) {
+      if (!variables.some((current) => current.key === variable.key)) variables.push(variable)
+    }
+  }
+  return variables
+}
+
 function CreateTaskDialog({
   open,
   onClose,
   boardId,
   projects,
   agents,
+  workflows,
   types,
   lanes,
   onCreated,
@@ -1013,10 +1066,14 @@ function CreateTaskDialog({
   boardId: string
   projects: Project[]
   agents: Agent[]
+  workflows: Workflow[]
   types: TaskType[]
   lanes: Lane[]
-  onCreated: () => void
+  onCreated: (kind: 'task' | 'workflow') => void
 }) {
+  const [mode, setMode] = useState<'task' | 'workflow'>('task')
+  const [workflowId, setWorkflowId] = useState('')
+  const [workflowVars, setWorkflowVars] = useState<Record<string, string>>({})
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [typeId, setTypeId] = useState('')
@@ -1027,8 +1084,9 @@ function CreateTaskDialog({
   const [laneId, setLaneId] = useState('')
   const [vars, setVars] = useState<Record<string, string>>({})
   const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
   const type = types.find((taskType) => taskType.id === typeId)
-  const schema = type ? variablesOfType(type) : []
+  const schema = useMemo(() => (type ? variablesOfType(type) : []), [type])
   const previewVars = useMemo(() => {
     const values: Record<string, string> = {}
     for (const variable of schema) {
@@ -1039,8 +1097,26 @@ function CreateTaskDialog({
   const missingRequired = schema.some(
     (variable) => variable.required && !(previewVars[variable.name] || '').trim(),
   )
-  const previewTitle = type ? renderTemplate(type.titleTemplate, previewVars) : title
-  const previewContent = type ? renderTemplate(type.contentTemplate, previewVars) : content
+  const selectedWorkflow = workflows.find((workflow) => workflow.id === workflowId)
+  const workflowVariables = useMemo(
+    () => (selectedWorkflow ? collectWorkflowVariables(selectedWorkflow, workflows) : []),
+    [selectedWorkflow, workflows],
+  )
+  const workflowStages = parseJson<WorkflowStage[]>(selectedWorkflow?.stages, [])
+  const workflowLanes = parseJson<WorkflowLane[]>(selectedWorkflow?.lanes, [])
+  const workflowValues = useMemo(() => {
+    const defaults = Object.fromEntries(
+      workflowVariables.map((variable) => [variable.key, variable.default || '']),
+    )
+    return { ...defaults, ...workflowVars }
+  }, [workflowVariables, workflowVars])
+  const missingWorkflowRequired = workflowVariables.some(
+    (variable) => variable.required && !(workflowValues[variable.key] || '').trim(),
+  )
+  const previewTitle =
+    mode === 'task' && type ? renderTemplate(type.titleTemplate, previewVars) : title
+  const previewContent =
+    mode === 'task' && type ? renderTemplate(type.contentTemplate, previewVars) : content
   const project = projects.find((item) => item.id === projectId)
   const assigneeAgent = assignee.startsWith('agent:')
     ? agents.find((agent) => agent.id === assignee.slice(6))
@@ -1077,19 +1153,49 @@ function CreateTaskDialog({
     setLaneId(nextDefaults.laneId || '')
   }
 
+  const selectWorkflow = (nextWorkflowId: string) => {
+    setWorkflowId(nextWorkflowId)
+    setErr('')
+    const nextWorkflow = workflows.find((workflow) => workflow.id === nextWorkflowId)
+    if (!nextWorkflow) {
+      setWorkflowVars({})
+      return
+    }
+    const variables = collectWorkflowVariables(nextWorkflow, workflows)
+    setWorkflowVars(
+      Object.fromEntries(variables.map((variable) => [variable.key, variable.default || ''])),
+    )
+    const firstProject = parseJson<WorkflowStage[]>(nextWorkflow.stages, [])[0]?.projectId
+    if (firstProject) setProjectId((current) => current || firstProject)
+  }
+
   const submit = async () => {
     setErr('')
-    if (missingRequired) {
+    if (mode === 'task' && missingRequired) {
       setErr('请填写所有必填模板变量')
       return
     }
+    if (mode === 'workflow' && (!selectedWorkflow || !title.trim() || missingWorkflowRequired)) {
+      setErr('请选择工作流、填写任务标题和所有必填变量')
+      return
+    }
+    setBusy(true)
     try {
       const [kind, id] = assignee ? assignee.split(':') : ['', '']
       const parsedTags = tags
         .split(',')
         .map((tag) => tag.trim())
         .filter(Boolean)
-      if (typeId) {
+      if (mode === 'workflow' && selectedWorkflow) {
+        await post(`/workflows/${selectedWorkflow.id}/run`, {
+          title,
+          content,
+          projectId: projectId || undefined,
+          priority,
+          tags: parsedTags,
+          variables: workflowValues,
+        })
+      } else if (typeId) {
         await post(`/task-types/${typeId}/instantiate`, {
           variables: previewVars,
           projectId: projectId || undefined,
@@ -1110,18 +1216,22 @@ function CreateTaskDialog({
           laneId: laneId || undefined,
         })
       }
-      onCreated()
+      onCreated(mode)
       onClose()
       setTitle('')
       setContent('')
       setTypeId('')
       setVars({})
+      setWorkflowId('')
+      setWorkflowVars({})
       setAssignee('')
       setPriority(0)
       setTags('')
       setLaneId('')
     } catch (e: any) {
       setErr(e.message)
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -1169,61 +1279,135 @@ function CreateTaskDialog({
             borderColor: 'divider',
           }}
         >
-          <AddIcon sx={{ fontSize: 18 }} />
+          {mode === 'workflow' ? (
+            <AccountTreeIcon sx={{ fontSize: 18 }} />
+          ) : (
+            <AddIcon sx={{ fontSize: 18 }} />
+          )}
         </Box>
         <Box sx={{ flexGrow: 1, minWidth: 0 }}>
           <Typography variant="h6" sx={{ fontSize: 18 }}>
-            新建任务
+            {mode === 'workflow' ? '发起工作流' : '新建任务'}
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            描述目标，选择执行上下文，随后进入待规划
+            {mode === 'workflow'
+              ? '选择流程模板，填写发起变量，创建后进入待办'
+              : '描述目标，选择执行上下文，随后进入待规划'}
           </Typography>
         </Box>
-        <Chip size="small" color="primary" variant="outlined" label={entryLane?.name || '规划'} />
+        <Chip
+          size="small"
+          color="primary"
+          variant="outlined"
+          label={mode === 'workflow' ? '发起后进入待办' : entryLane?.name || '规划'}
+        />
       </Box>
 
       <DialogContent sx={{ p: 0 }}>
         <Box sx={{ px: { xs: 2.5, sm: 3 }, pt: 2.5 }}>
-          <TextField
-            select
-            fullWidth
-            size="small"
-            label="任务类型"
-            value={typeId}
-            onChange={(event) => selectType(event.target.value)}
-            helperText={
-              type
-                ? `使用「${type.name}」的 ${schema.length} 个变量与内容结构`
-                : '不选择模板时，手动填写任务标题和内容'
-            }
+          <Tabs
+            value={mode}
+            onChange={(_, value: 'task' | 'workflow') => {
+              setMode(value)
+              setErr('')
+            }}
+            variant="fullWidth"
+            sx={{ minHeight: 40, borderBottom: '1px solid', borderColor: 'divider' }}
           >
-            <MenuItem value="">
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
-                <AddIcon fontSize="small" color="action" />
-                <Box>
-                  <Typography variant="body2">自由创建</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    从空白任务开始
-                  </Typography>
-                </Box>
-              </Box>
-            </MenuItem>
-            {types.map((taskType) => (
-              <MenuItem key={taskType.id} value={taskType.id}>
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
-                  <Box sx={{ fontSize: 18, lineHeight: 1 }} aria-hidden>
-                    {taskType.icon}
+            <Tab
+              value="task"
+              icon={<AddIcon sx={{ fontSize: 16 }} />}
+              iconPosition="start"
+              label="普通任务"
+              sx={{ minHeight: 40 }}
+            />
+            <Tab
+              value="workflow"
+              icon={<AccountTreeIcon sx={{ fontSize: 16 }} />}
+              iconPosition="start"
+              label="工作流"
+              sx={{ minHeight: 40 }}
+            />
+          </Tabs>
+          <Box sx={{ mt: 2 }}>
+            {mode === 'task' ? (
+              <TextField
+                select
+                fullWidth
+                size="small"
+                label="任务类型"
+                value={typeId}
+                onChange={(event) => selectType(event.target.value)}
+                helperText={
+                  type
+                    ? `使用「${type.name}」的 ${schema.length} 个变量与内容结构`
+                    : '不选择模板时，手动填写任务标题和内容'
+                }
+              >
+                <MenuItem value="">
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
+                    <AddIcon fontSize="small" color="action" />
+                    <Box>
+                      <Typography variant="body2">自由创建</Typography>
+                      <Typography variant="caption" color="text.secondary">
+                        从空白任务开始
+                      </Typography>
+                    </Box>
                   </Box>
-                  <Box>
-                    <Typography variant="body2">{taskType.name}</Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      使用预设变量与结构
-                    </Typography>
-                  </Box>
-                </Box>
-              </MenuItem>
-            ))}
-          </TextField>
+                </MenuItem>
+                {types.map((taskType) => (
+                  <MenuItem key={taskType.id} value={taskType.id}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
+                      <Box sx={{ fontSize: 18, lineHeight: 1 }} aria-hidden>
+                        {taskType.icon}
+                      </Box>
+                      <Box>
+                        <Typography variant="body2">{taskType.name}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          使用预设变量与结构
+                        </Typography>
+                      </Box>
+                    </Box>
+                  </MenuItem>
+                ))}
+              </TextField>
+            ) : (
+              <TextField
+                select
+                fullWidth
+                size="small"
+                label="工作流模板"
+                value={workflowId}
+                onChange={(event) => selectWorkflow(event.target.value)}
+                helperText={
+                  selectedWorkflow
+                    ? `${workflowStages.length} 个节点 · ${workflowLanes.length} 个泳道 · ${workflowVariables.length} 个发起变量`
+                    : '选择后按模板依赖自动推进节点'
+                }
+              >
+                <MenuItem value="">请选择工作流</MenuItem>
+                {workflows.map((workflow) => {
+                  const stages = parseJson<WorkflowStage[]>(workflow.stages, [])
+                  const workflowLaneList = parseJson<WorkflowLane[]>(workflow.lanes, [])
+                  return (
+                    <MenuItem key={workflow.id} value={workflow.id}>
+                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
+                        <AccountTreeIcon fontSize="small" color="primary" />
+                        <Box sx={{ minWidth: 0 }}>
+                          <Typography variant="body2" noWrap>
+                            {workflow.name}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {stages.length} 个节点 · {workflowLaneList.length} 个泳道
+                          </Typography>
+                        </Box>
+                      </Box>
+                    </MenuItem>
+                  )
+                })}
+              </TextField>
+            )}
+          </Box>
         </Box>
 
         <Box
@@ -1240,7 +1424,7 @@ function CreateTaskDialog({
             <Typography variant="overline" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
               任务内容
             </Typography>
-            {type ? (
+            {mode === 'task' && type ? (
               <Stack spacing={2}>
                 {schema.map((v) => (
                   <TextField
@@ -1283,6 +1467,31 @@ function CreateTaskDialog({
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                 />
+                {mode === 'workflow' &&
+                  workflowVariables.map((variable) => (
+                    <TextField
+                      key={variable.key}
+                      fullWidth
+                      size="small"
+                      select={(variable.options || []).length > 0}
+                      label={`${variable.label}${variable.required ? ' *' : ''}`}
+                      value={workflowValues[variable.key] || ''}
+                      helperText={variable.description || `变量键：${variable.key}`}
+                      onChange={(event) =>
+                        setWorkflowVars((current) => ({
+                          ...current,
+                          [variable.key]: event.target.value,
+                        }))
+                      }
+                    >
+                      {(variable.options || []).length > 0 && <MenuItem value="">请选择</MenuItem>}
+                      {(variable.options || []).map((option) => (
+                        <MenuItem key={option} value={option}>
+                          {option}
+                        </MenuItem>
+                      ))}
+                    </TextField>
+                  ))}
               </Stack>
             )}
           </Box>
@@ -1308,21 +1517,23 @@ function CreateTaskDialog({
                     </MenuItem>
                   ))}
                 </TextField>
-                <TextField
-                  select
-                  size="small"
-                  fullWidth
-                  label="执行智能体"
-                  value={assignee}
-                  onChange={(e) => setAssignee(e.target.value)}
-                >
-                  <MenuItem value="">自动匹配</MenuItem>
-                  {agents.map((a) => (
-                    <MenuItem key={a.id} value={`agent:${a.id}`}>
-                      {a.name}
-                    </MenuItem>
-                  ))}
-                </TextField>
+                {mode === 'task' && (
+                  <TextField
+                    select
+                    size="small"
+                    fullWidth
+                    label="执行智能体"
+                    value={assignee}
+                    onChange={(e) => setAssignee(e.target.value)}
+                  >
+                    <MenuItem value="">自动匹配</MenuItem>
+                    {agents.map((a) => (
+                      <MenuItem key={a.id} value={`agent:${a.id}`}>
+                        {a.name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                )}
                 <TextField
                   size="small"
                   fullWidth
@@ -1330,23 +1541,30 @@ function CreateTaskDialog({
                   value={tags}
                   onChange={(event) => setTags(event.target.value)}
                 />
-                <TextField
-                  select
-                  size="small"
-                  fullWidth
-                  label="入口泳道"
-                  value={laneId}
-                  onChange={(event) => setLaneId(event.target.value)}
-                >
-                  <MenuItem value="">默认规划泳道</MenuItem>
-                  {lanes
-                    .filter((lane) => ['planning', 'ready'].includes(lane.kind))
-                    .map((lane) => (
-                      <MenuItem key={lane.id} value={lane.id}>
-                        {lane.name}
-                      </MenuItem>
-                    ))}
-                </TextField>
+                {mode === 'task' && (
+                  <TextField
+                    select
+                    size="small"
+                    fullWidth
+                    label="入口泳道"
+                    value={laneId}
+                    onChange={(event) => setLaneId(event.target.value)}
+                  >
+                    <MenuItem value="">默认规划泳道</MenuItem>
+                    {lanes
+                      .filter((lane) => ['planning', 'ready'].includes(lane.kind))
+                      .map((lane) => (
+                        <MenuItem key={lane.id} value={lane.id}>
+                          {lane.name}
+                        </MenuItem>
+                      ))}
+                  </TextField>
+                )}
+                {mode === 'workflow' && (
+                  <Typography variant="caption" color="text.secondary">
+                    节点智能体与执行项目由工作流模板定义；发起后进入待办，调度器自动认领。
+                  </Typography>
+                )}
                 <Box>
                   <Typography
                     variant="caption"
@@ -1396,13 +1614,14 @@ function CreateTaskDialog({
                     letterSpacing: '0.03em',
                   }}
                 >
-                  任务预览
+                  {mode === 'workflow' ? '流程预览' : '任务预览'}
                 </Typography>
               </Stack>
               <Typography sx={{ fontSize: 13, fontWeight: 600 }} noWrap>
-                {previewTitle || '等待填写标题'}
+                {(mode === 'workflow' ? selectedWorkflow?.name : previewTitle) ||
+                  (mode === 'workflow' ? '等待选择工作流' : '等待填写标题')}
               </Typography>
-              {previewContent && (
+              {(mode === 'workflow' ? selectedWorkflow?.description : previewContent) && (
                 <Typography
                   variant="caption"
                   color="text.secondary"
@@ -1414,16 +1633,29 @@ function CreateTaskDialog({
                     overflow: 'hidden',
                   }}
                 >
-                  {previewContent}
+                  {mode === 'workflow' ? selectedWorkflow?.description : previewContent}
                 </Typography>
               )}
               <Box sx={{ display: 'flex', gap: 0.5, mt: 1, flexWrap: 'wrap' }}>
+                {mode === 'workflow' && selectedWorkflow && (
+                  <>
+                    <Chip size="small" variant="outlined" label={`${workflowStages.length} 节点`} />
+                    <Chip size="small" variant="outlined" label={`${workflowLanes.length} 泳道`} />
+                    <Chip
+                      size="small"
+                      variant="outlined"
+                      label={`${workflowVariables.length} 变量`}
+                    />
+                  </>
+                )}
                 {project && <Chip size="small" variant="outlined" label={project.name} />}
-                {assigneeAgent && (
+                {mode === 'task' && assigneeAgent && (
                   <Chip size="small" variant="outlined" label={assigneeAgent.name} />
                 )}
                 {priority > 0 && <Chip size="small" color="primary" label={`P${priority}`} />}
-                {entryLane && <Chip size="small" variant="outlined" label={entryLane.name} />}
+                {mode === 'task' && entryLane && (
+                  <Chip size="small" variant="outlined" label={entryLane.name} />
+                )}
                 {tags
                   .split(',')
                   .map((tag) => tag.trim())
@@ -1431,7 +1663,7 @@ function CreateTaskDialog({
                   .map((tag) => (
                     <Chip key={tag} size="small" variant="outlined" label={tag} />
                   ))}
-                {!project && !assigneeAgent && priority === 0 && (
+                {mode === 'task' && !project && !assigneeAgent && priority === 0 && (
                   <Typography variant="caption" color="text.secondary">
                     自动选择项目与智能体
                   </Typography>
@@ -1471,15 +1703,22 @@ function CreateTaskDialog({
         }}
       >
         <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>
-          创建后可在任务详情继续补充评论与上下文
+          {mode === 'workflow'
+            ? '发起后可在任务详情查看节点进度与运行记录'
+            : '创建后可在任务详情继续补充评论与上下文'}
         </Typography>
         <Button onClick={onClose}>取消</Button>
         <Button
           variant="contained"
           onClick={submit}
-          disabled={missingRequired || (!typeId && !title.trim())}
+          disabled={
+            busy ||
+            (mode === 'task'
+              ? missingRequired || (!typeId && !title.trim())
+              : !selectedWorkflow || !title.trim() || missingWorkflowRequired)
+          }
         >
-          创建任务
+          {busy ? '提交中…' : mode === 'workflow' ? '发起工作流' : '创建任务'}
         </Button>
       </Box>
     </Dialog>
