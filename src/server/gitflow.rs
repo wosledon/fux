@@ -68,7 +68,6 @@ pub(crate) async fn project_lock(state: &SharedState, project_id: &str) -> Arc<M
 
 /// 本地完成：commit + push + 推导 PR/MR 创建链接。
 pub async fn complete_local(
-    _state: &SharedState,
     task: &Task,
     project: Option<&Project>,
     workdir: &std::path::Path,
@@ -78,14 +77,11 @@ pub async fn complete_local(
     let base = project
         .map(|p| p.default_branch.clone())
         .unwrap_or_else(|| "main".into());
-    let mut remote = project
+    // 只推送模板中显式配置的远端。本地项目即使底层仓库带有 origin，
+    // 也应按本地交付处理，避免把任务分支意外推到外部仓库。
+    let remote = project
         .and_then(|p| p.remote_url.clone())
         .filter(|r| !r.is_empty());
-    if remote.is_none() && git::has_remote(workdir).await {
-        remote = git::git(workdir, &["remote", "get-url", "origin"])
-            .await
-            .ok();
-    }
     match remote {
         Some(r) => {
             git::push(workdir, branch).await?;
@@ -115,8 +111,45 @@ pub async fn finish_run(
     outcome: RunOutcome,
     remote: Option<(bool, Option<String>)>,
 ) {
+    // runner 退出后原生心跳会停止，但 commit/push 仍可能耗时；交付期间继续续租，
+    // 避免 lease_scan 把“正在完成交付”的 Run 误判为节点失联。
+    let _lease_guard = RunLeaseGuard::start(state.clone(), run_id.to_string());
     if let Err(e) = finish_inner(state, run_id, outcome, remote).await {
         tracing::error!("finish_run {run_id}: {e:#}");
+    }
+}
+
+/// 交付处理期间的租约保活；Run 进入终态后更新自动失效。
+struct RunLeaseGuard(tokio::task::JoinHandle<()>);
+
+impl RunLeaseGuard {
+    fn start(state: SharedState, run_id: String) -> Self {
+        Self(tokio::spawn(async move {
+            loop {
+                let deadline = lease_deadline();
+                let _ = sqlx::query(
+                    "UPDATE runs SET lease_expires_at = ? WHERE id = ? AND status = 'running'",
+                )
+                .bind(&deadline)
+                .bind(&run_id)
+                .execute(&state.db)
+                .await;
+                let _ = sqlx::query(
+                    "UPDATE tasks SET lease_expires_at = ? WHERE lease_run_id = ? AND status = 'in_progress'",
+                )
+                .bind(&deadline)
+                .bind(&run_id)
+                .execute(&state.db)
+                .await;
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+            }
+        }))
+    }
+}
+
+impl Drop for RunLeaseGuard {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -168,7 +201,7 @@ async fn finish_inner(
                 };
                 local_workdir = Some(workdir.clone());
                 let branch = run.branch.clone().unwrap_or_default();
-                match complete_local(state, &task, project.as_ref(), &workdir, &branch).await {
+                match complete_local(&task, project.as_ref(), &workdir, &branch).await {
                     Ok(c) => match c.head {
                         Some(h) => Some(h),
                         // 无新提交时仍记录分支 HEAD，供下游节点引用产物
@@ -261,7 +294,7 @@ async fn finish_inner(
                     let branch = task.branch.clone().unwrap_or_else(|| {
                         format!("fux/task-{}", &task.id[..8.min(task.id.len())])
                     });
-                    match complete_local(state, &task, project.as_ref(), &wt, &branch).await {
+                    match complete_local(&task, project.as_ref(), &wt, &branch).await {
                         Ok(c) => c,
                         Err(e) => {
                             domain::move_task(
@@ -491,6 +524,7 @@ pub fn spawn_merge_checker(state: SharedState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::git::git;
     use crate::server::{AppState, NodeRegistry};
     use std::collections::HashMap;
     use tokio::sync::{Mutex, broadcast};
@@ -502,6 +536,81 @@ mod tests {
         assert!(truncated.len() <= 2000);
         assert!(truncated.chars().all(|c| c == '汉'));
         assert_eq!(truncated.chars().count(), 666);
+    }
+
+    #[tokio::test]
+    async fn local_project_does_not_push_origin() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-b", "main"]).await.unwrap();
+        git(&repo, &["config", "user.email", "test@example.com"])
+            .await
+            .unwrap();
+        git(&repo, &["config", "user.name", "test"]).await.unwrap();
+        std::fs::write(repo.join("README.md"), "demo").unwrap();
+        git(&repo, &["add", "-A"]).await.unwrap();
+        git(&repo, &["commit", "-m", "init"]).await.unwrap();
+        let missing_remote = dir.path().join("missing-remote");
+        git(
+            &repo,
+            &["remote", "add", "origin", &missing_remote.to_string_lossy()],
+        )
+        .await
+        .unwrap();
+
+        let project = Project {
+            id: "p1".into(),
+            workspace_id: "w1".into(),
+            name: "本地项目".into(),
+            kind: "local".into(),
+            remote_url: None,
+            local_path: Some(repo.to_string_lossy().to_string()),
+            default_branch: "main".into(),
+            created_at: String::new(),
+        };
+        let task = Task {
+            id: "t1".into(),
+            board_id: "b1".into(),
+            workspace_id: "w1".into(),
+            type_id: None,
+            project_id: Some(project.id.clone()),
+            title: "本地任务".into(),
+            content: String::new(),
+            status: "in_progress".into(),
+            blocked_from: None,
+            block_reason: None,
+            lane_id: None,
+            priority: 0,
+            tags: "[]".into(),
+            assignee_agent_id: None,
+            workflow_id: None,
+            workflow_inputs: "{}".into(),
+            workflow_snapshot: "{}".into(),
+            branch: None,
+            pr_url: None,
+            pr_state: None,
+            merge_commit: None,
+            retry_count: 0,
+            lease_run_id: None,
+            lease_expires_at: None,
+            version: 0,
+            created_by: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+            workflow_name: None,
+            stage_total: None,
+            stage_done: None,
+            comment_count: None,
+            run_count: None,
+            last_run_status: None,
+        };
+
+        let completion = complete_local(&task, Some(&project), &repo, "fux/test")
+            .await
+            .unwrap();
+        assert!(!completion.pushed, "本地项目不应推送 worktree 的 origin");
+        assert_eq!(completion.pr_state, "local");
     }
 
     #[tokio::test]

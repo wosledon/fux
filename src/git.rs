@@ -158,8 +158,22 @@ pub async fn has_remote(dir: &Path) -> bool {
 }
 
 pub async fn push(dir: &Path, branch: &str) -> Result<()> {
-    git(dir, &["push", "-u", "origin", branch]).await?;
-    Ok(())
+    let mut command = Command::new("git");
+    command
+        .args(["push", "-u", "origin", branch])
+        .current_dir(dir)
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
+        .await
+        .map_err(|_| anyhow!("git push 超时（60s），已终止推送进程"))??;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(anyhow!(
+            "git push 失败: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
 }
 
 /// 合并检测：branch 是否已并入 origin/base（git 原生，无平台 API）。

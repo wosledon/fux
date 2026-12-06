@@ -1,11 +1,14 @@
-import { useMemo, useRef, useState } from 'react'
-import { Box, Button, Chip, Paper, Stack, Typography } from '@mui/material'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Box, Chip, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
-import AddIcon from '@mui/icons-material/Add'
-import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh'
+import AccountTreeIcon from '@mui/icons-material/AccountTree'
 import AutorenewIcon from '@mui/icons-material/Autorenew'
-import LinkIcon from '@mui/icons-material/Link'
+import CallSplitIcon from '@mui/icons-material/CallSplit'
+import FitScreenIcon from '@mui/icons-material/FitScreen'
+import PsychologyIcon from '@mui/icons-material/Psychology'
 import ViewWeekIcon from '@mui/icons-material/ViewWeek'
+import ZoomInIcon from '@mui/icons-material/ZoomIn'
+import ZoomOutIcon from '@mui/icons-material/ZoomOut'
 import type { Agent, Project, Workflow, WorkflowLane, WorkflowStage } from '../api'
 import { MONO_FONT } from '../theme'
 import { SubworkflowBody, snapshotOfStage } from './WorkflowPreview'
@@ -19,6 +22,7 @@ export const LANE_GAP = 24
 export const LANE_MIN_HEIGHT = 220
 const GAP_X = 96
 const GAP_Y = 40
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 
 export function stageSize(stage: WorkflowStage) {
   if (stage.kind === 'workflow') {
@@ -350,9 +354,9 @@ type Props = {
   workflows?: Workflow[]
   agents: Agent[]
   projects: Project[]
-  selected: string | null
-  onChange: (next: WorkflowStage[]) => void
-  onSelect: (key: string | null) => void
+  selected?: string | null
+  onChange?: (next: WorkflowStage[]) => void
+  onSelect?: (key: string | null) => void
   /** 只读：用于任务详情的流程视图 */
   readonly?: boolean
   statusOf?: (key: string) => string
@@ -365,218 +369,253 @@ export default function WorkflowCanvas({
   workflows = [],
   agents,
   projects,
-  selected,
-  onChange,
+  selected = null,
   onSelect,
-  readonly = false,
   statusOf,
   metaOf,
 }: Props) {
   const theme = useTheme()
-  const nodeH = readonly ? NODE_H_STATUS : NODE_H
-  const sizeOf = (stage: WorkflowStage) =>
-    stage.kind === 'workflow' ? stageSize(stage) : { width: NODE_W, height: nodeH }
-  const laneBands = useMemo(() => laneLayout(lanes, stages), [lanes, stages])
   const canvasRef = useRef<HTMLDivElement>(null)
-  const dragRef = useRef<{ key: string; dx: number; dy: number } | null>(null)
-  const [connectMode, setConnectMode] = useState(false)
-  const [connectFrom, setConnectFrom] = useState<string | null>(null)
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
-  const [hint, setHint] = useState('')
+  const panRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(
+    null,
+  )
+  const suppressCanvasClickRef = useRef(false)
+  const fittedRef = useRef(false)
+  const userMovedRef = useRef(false)
+  const [view, setView] = useState({ x: 0, y: 0, zoom: 1 })
+  const viewRef = useRef(view)
+  const [expandedOverrides, setExpandedOverrides] = useState<Record<string, boolean>>({})
 
+  const displayStages = useMemo(
+    () =>
+      stages.map((stage) =>
+        stage.kind === 'workflow'
+          ? { ...stage, expanded: expandedOverrides[stage.key] ?? !!stage.expanded }
+          : stage,
+      ),
+    [expandedOverrides, stages],
+  )
+  const sizeOf = (stage: WorkflowStage) =>
+    stage.kind === 'workflow' ? stageSize(stage) : { width: NODE_W, height: NODE_H_STATUS }
+  const laneBands = useMemo(() => laneLayout(lanes, displayStages), [displayStages, lanes])
   const positions = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>()
-    stages.forEach((s, i) => map.set(s.key, stagePos(s, i)))
+    displayStages.forEach((stage, index) => map.set(stage.key, stagePos(stage, index)))
     return map
-  }, [stages])
+  }, [displayStages])
 
-  const maxX = Math.max(
-    760,
-    ...stages.map((stage) => {
-      const position = positions.get(stage.key) || { x: 0, y: 0 }
-      return position.x + sizeOf(stage).width + 80
-    }),
+  const world = useMemo(() => {
+    const points = displayStages.map((stage, index) => ({
+      ...stagePos(stage, index),
+      ...sizeOf(stage),
+    }))
+    const minX = Math.min(0, ...points.map((point) => point.x)) - 480
+    const minY =
+      Math.min(0, ...points.map((point) => point.y), ...laneBands.map((band) => band.top)) - 480
+    const maxX = Math.max(1600, ...points.map((point) => point.x + point.width + 480))
+    const maxY = Math.max(
+      1000,
+      ...points.map((point) => point.y + point.height + 480),
+      ...laneBands.map((band) => band.top + band.height + 480),
+    )
+    return { minX, minY, maxX, maxY, width: maxX - minX, height: maxY - minY }
+  }, [displayStages, laneBands])
+
+  const updateView = useCallback((next: { x: number; y: number; zoom: number }) => {
+    viewRef.current = next
+    setView(next)
+  }, [])
+
+  const zoomAt = useCallback(
+    (factor: number, mx?: number, my?: number) => {
+      const rect = canvasRef.current?.getBoundingClientRect()
+      const px = mx ?? (rect ? rect.width / 2 : 0)
+      const py = my ?? (rect ? rect.height / 2 : 0)
+      const current = viewRef.current
+      const zoom = clamp(current.zoom * factor, 0.35, 2.2)
+      updateView({
+        zoom,
+        x: px - (px - current.x) * (zoom / current.zoom),
+        y: py - (py - current.y) * (zoom / current.zoom),
+      })
+      userMovedRef.current = true
+    },
+    [updateView],
   )
-  const maxY = Math.max(
-    readonly ? 240 : 460,
-    ...stages.map((stage) => {
-      const position = positions.get(stage.key) || { x: 0, y: 0 }
-      return position.y + sizeOf(stage).height + 80
-    }),
-    ...laneBands.map((band) => band.top + band.height + 80),
-  )
 
-  const point = (e: React.PointerEvent): { x: number; y: number } => {
-    const rect = canvasRef.current?.getBoundingClientRect()
-    return {
-      x: e.clientX - (rect?.left || 0) + (canvasRef.current?.scrollLeft || 0),
-      y: e.clientY - (rect?.top || 0) + (canvasRef.current?.scrollTop || 0),
-    }
-  }
-
-  const onNodeDown = (e: React.PointerEvent, s: WorkflowStage) => {
-    if (readonly || connectMode) return
-    e.stopPropagation()
-    const p = positions.get(s.key)!
-    const pt = point(e)
-    dragRef.current = { key: s.key, dx: pt.x - p.x, dy: pt.y - p.y }
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  }
-
-  const onNodeClick = (s: WorkflowStage) => {
-    if (readonly) {
-      onSelect(s.key)
-      return
-    }
-    if (!connectMode) {
-      onSelect(s.key)
-      return
-    }
-    if (!connectFrom) {
-      setConnectFrom(s.key)
-      setHint('再点一个节点作为下游（依赖方向：先 → 后）')
-      return
-    }
-    if (connectFrom === s.key) {
-      setConnectFrom(null)
-      setHint('')
-      return
-    }
-    if (reaches(stages, connectFrom, s.key)) {
-      setHint('不能这样连：会形成循环依赖')
-      return
-    }
-    if (!s.dependsOn.includes(connectFrom)) {
-      onChange(
-        stages.map((x) =>
-          x.key === s.key ? { ...x, dependsOn: [...x.dependsOn, connectFrom] } : x,
-        ),
+  const fitTo = useCallback(
+    (list: WorkflowStage[]) => {
+      const element = canvasRef.current
+      if (!element || list.length === 0) return
+      const rect = element.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const points = list.map((stage, index) => ({
+        ...stagePos(stage, index),
+        ...sizeOf(stage),
+      }))
+      const bands = laneLayout(lanes, list)
+      const minX = Math.min(0, ...points.map((point) => point.x))
+      const maxX = Math.max(...points.map((point) => point.x + point.width))
+      const minY = Math.min(...points.map((point) => point.y), ...bands.map((band) => band.top))
+      const maxY = Math.max(
+        ...points.map((point) => point.y + point.height),
+        ...bands.map((band) => band.top + band.height),
       )
+      const pad = 56
+      const zoom = clamp(
+        Math.min(
+          (rect.width - pad * 2) / Math.max(1, maxX - minX),
+          (rect.height - pad * 2) / Math.max(1, maxY - minY),
+        ),
+        0.35,
+        1.25,
+      )
+      updateView({
+        zoom,
+        x: (rect.width - (maxX - minX) * zoom) / 2 - minX * zoom,
+        y: (rect.height - (maxY - minY) * zoom) / 2 - minY * zoom,
+      })
+      userMovedRef.current = false
+    },
+    [lanes, updateView],
+  )
+
+  useEffect(() => {
+    if (fittedRef.current || displayStages.length === 0) return
+    fittedRef.current = true
+    const frame = requestAnimationFrame(() => fitTo(displayStages))
+    return () => cancelAnimationFrame(frame)
+  }, [displayStages, fitTo])
+
+  useEffect(() => {
+    const element = canvasRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (!userMovedRef.current && displayStages.length > 0) fitTo(displayStages)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [displayStages, fitTo])
+
+  useEffect(() => {
+    const element = canvasRef.current
+    if (!element) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const rect = element.getBoundingClientRect()
+      zoomAt(event.deltaY < 0 ? 1.1 : 1 / 1.1, event.clientX - rect.left, event.clientY - rect.top)
     }
-    setConnectFrom(null)
-    setHint('')
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [zoomAt])
+
+  const onCanvasDown = (event: React.PointerEvent) => {
+    if (event.button !== 0) return
+    const current = viewRef.current
+    panRef.current = {
+      sx: event.clientX,
+      sy: event.clientY,
+      ox: current.x,
+      oy: current.y,
+      moved: false,
+    }
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
 
-  const onPointerMove = (e: React.PointerEvent) => {
-    const pt = point(e)
-    if (connectFrom) {
-      setCursor(pt)
+  const onCanvasMove = (event: React.PointerEvent) => {
+    const pan = panRef.current
+    if (!pan) return
+    const dx = event.clientX - pan.sx
+    const dy = event.clientY - pan.sy
+    if (Math.abs(dx) + Math.abs(dy) > 3) pan.moved = true
+    userMovedRef.current = true
+    updateView({ ...viewRef.current, x: pan.ox + dx, y: pan.oy + dy })
+  }
+
+  const onCanvasUp = (event: React.PointerEvent) => {
+    if (panRef.current?.moved) suppressCanvasClickRef.current = true
+    panRef.current = null
+    try {
+      ;(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const onCanvasClick = () => {
+    if (suppressCanvasClickRef.current) {
+      suppressCanvasClickRef.current = false
       return
     }
-    const drag = dragRef.current
-    if (!drag) return
-    const x = Math.max(0, Math.round((pt.x - drag.dx) / 8) * 8)
-    const y = Math.max(0, Math.round((pt.y - drag.dy) / 8) * 8)
-    onChange(stages.map((s) => (s.key === drag.key ? { ...s, x, y } : s)))
+    onSelect?.(null)
   }
 
-  const addNode = () => {
-    const index = stages.length
-    const key = nextKey(stages)
-    const anchor = selected ? stages.find((s) => s.key === selected) : stages[stages.length - 1]
-    const pos = anchor ? stagePos(anchor, Math.max(0, stages.indexOf(anchor))) : { x: 48, y: 48 }
-    onChange([
-      ...stages,
-      {
-        key,
-        name: `节点 ${index + 1}`,
-        agentId: agents[0]?.id || '',
-        dependsOn: [],
-        x: pos.x + NODE_W + GAP_X,
-        y: pos.y,
-      },
-    ])
-    onSelect(key)
+  const onNodeClick = (stage: WorkflowStage) => {
+    if (stage.kind === 'workflow') {
+      setExpandedOverrides((current) => ({
+        ...current,
+        [stage.key]: !(current[stage.key] ?? !!stage.expanded),
+      }))
+    }
+    onSelect?.(stage.key)
   }
 
   const edges: { from: string; to: string; branch?: 'true' | 'false' }[] = []
-  for (const s of stages) {
-    for (const d of s.dependsOn) if (positions.has(d)) edges.push({ from: d, to: s.key })
-    if (s.kind === 'condition') {
+  for (const stage of displayStages) {
+    for (const dependency of stage.dependsOn) {
+      if (positions.has(dependency)) edges.push({ from: dependency, to: stage.key })
+    }
+    if (stage.kind === 'condition') {
       for (const branch of ['true', 'false'] as const) {
-        const target = s.cases?.[branch]
-        if (target && positions.has(target)) edges.push({ from: s.key, to: target, branch })
+        const target = stage.cases?.[branch]
+        if (target && positions.has(target)) edges.push({ from: stage.key, to: target, branch })
       }
     }
   }
 
-  return (
-    <Box
-      sx={{
-        display: 'flex',
-        flexDirection: 'column',
-        height: '100%',
-        minHeight: readonly ? 240 : 460,
-      }}
-    >
-      {!readonly && (
-        <Box
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 1,
-            px: 2,
-            py: 1.25,
-            borderBottom: '1px solid',
-            borderColor: 'divider',
-            bgcolor: 'background.paper',
-          }}
-        >
-          <Button size="small" startIcon={<AddIcon />} onClick={addNode}>
-            添加节点
-          </Button>
-          <Button
-            size="small"
-            variant={connectMode ? 'contained' : 'outlined'}
-            color={connectMode ? 'primary' : 'inherit'}
-            startIcon={<LinkIcon />}
-            onClick={() => {
-              setConnectMode((v) => !v)
-              setConnectFrom(null)
-              setHint('')
-            }}
-          >
-            {connectMode ? '退出连线' : '连线'}
-          </Button>
-          <Button
-            size="small"
-            startIcon={<AutoFixHighIcon />}
-            onClick={() => onChange(autoLayout(stages))}
-          >
-            自动布局
-          </Button>
-          <Box sx={{ flexGrow: 1 }} />
-          <Typography variant="caption" color="text.secondary">
-            {hint ||
-              (connectMode
-                ? '点击起点节点，再点击下游节点'
-                : '拖动节点摆放位置 · 依赖满足即并行执行')}
-          </Typography>
-        </Box>
-      )}
+  const statusColor = (status?: string) => {
+    if (status === 'running') return theme.palette.primary.main
+    if (status === 'succeeded' || status === 'finished') return theme.palette.success.main
+    if (status === 'failed' || status === 'cancelled') return theme.palette.error.main
+    if (status === 'skipped') return theme.palette.text.disabled
+    return theme.palette.text.secondary
+  }
 
+  return (
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 240 }}>
       <Box
         ref={canvasRef}
-        onPointerMove={onPointerMove}
-        onPointerUp={() => {
-          dragRef.current = null
-          setCursor(null)
-        }}
-        onClick={() => {
-          if (!connectMode) onSelect(null)
-        }}
+        data-workflow-canvas
+        onPointerDown={onCanvasDown}
+        onPointerMove={onCanvasMove}
+        onPointerUp={onCanvasUp}
+        onClick={onCanvasClick}
         sx={{
           position: 'relative',
           flexGrow: 1,
-          overflow: 'auto',
-          backgroundImage: (theme) =>
-            `radial-gradient(circle, ${theme.palette.divider} 1px, transparent 1px)`,
-          backgroundSize: '18px 18px',
+          minHeight: 0,
+          overflow: 'hidden',
+          touchAction: 'none',
+          backgroundImage: (currentTheme) =>
+            `radial-gradient(circle, ${currentTheme.palette.divider} 1px, transparent 1px)`,
+          backgroundSize: `${18 * view.zoom}px ${18 * view.zoom}px`,
+          backgroundPosition: `${view.x}px ${view.y}px`,
           bgcolor: 'background.default',
-          cursor: connectMode ? 'crosshair' : 'default',
+          cursor: 'grab',
+          '&:active': { cursor: 'grabbing' },
         }}
       >
-        <Box sx={{ position: 'relative', width: maxX, height: maxY }}>
+        <Box
+          sx={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            width: world.width,
+            height: world.height,
+            transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
+            transformOrigin: '0 0',
+          }}
+        >
           {laneBands.map((band, index) => (
             <Box
               key={band.id}
@@ -584,7 +623,7 @@ export default function WorkflowCanvas({
                 position: 'absolute',
                 left: 0,
                 top: band.top,
-                width: maxX,
+                width: world.maxX,
                 height: band.height,
                 border: '1px solid',
                 borderColor: 'divider',
@@ -606,20 +645,28 @@ export default function WorkflowCanvas({
               <Typography
                 variant="caption"
                 color="text.secondary"
-                sx={{ position: 'absolute', left: 16, top: 38 }}
+                sx={{ position: 'absolute', left: 16, top: 38, width: LANE_LABEL_WIDTH - 24 }}
               >
-                {stages.filter((stage) => stage.laneId === band.id).length} 个节点
+                {displayStages.filter((stage) => stage.laneId === band.id).length} 个节点
               </Typography>
             </Box>
           ))}
+
           <svg
-            width={maxX}
-            height={maxY}
-            style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+            width={world.width}
+            height={world.height}
+            viewBox={`${world.minX} ${world.minY} ${world.width} ${world.height}`}
+            style={{
+              position: 'absolute',
+              left: world.minX,
+              top: world.minY,
+              overflow: 'visible',
+              pointerEvents: 'none',
+            }}
           >
             <defs>
               <marker
-                id="wf-arrow"
+                id="wf-readonly-arrow"
                 viewBox="0 0 10 10"
                 refX="9"
                 refY="5"
@@ -630,154 +677,132 @@ export default function WorkflowCanvas({
                 <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke" />
               </marker>
             </defs>
-            {edges.map((e, i) => {
-              const a = positions.get(e.from)!
-              const b = positions.get(e.to)!
-              const fromStage = stages.find((stage) => stage.key === e.from)!
-              const toStage = stages.find((stage) => stage.key === e.to)!
-              const { d } = portEdgeGeometry(a, b, sizeOf(fromStage), sizeOf(toStage))
-              const st = statusOf?.(e.to)
+            {edges.map((edge) => {
+              const from = positions.get(edge.from)!
+              const to = positions.get(edge.to)!
+              const fromStage = displayStages.find((stage) => stage.key === edge.from)!
+              const toStage = displayStages.find((stage) => stage.key === edge.to)!
+              const { d } = portEdgeGeometry(
+                from,
+                to,
+                sizeOf(fromStage),
+                sizeOf(toStage),
+                edge.branch === 'true' ? -18 : edge.branch === 'false' ? 18 : 0,
+              )
+              const status = statusOf?.(edge.to)
               const color =
-                e.branch === 'true'
+                edge.branch === 'true'
                   ? theme.palette.success.main
-                  : e.branch === 'false'
+                  : edge.branch === 'false'
                     ? theme.palette.error.main
-                    : st === 'succeeded' || st === 'finished'
-                      ? theme.palette.success.main
-                      : st === 'running'
-                        ? theme.palette.primary.main
-                        : st === 'failed' || st === 'cancelled'
-                          ? theme.palette.error.main
-                          : theme.palette.text.secondary
+                    : statusColor(status)
               return (
-                <g key={i}>
-                  <path
-                    d={d}
-                    stroke={color}
-                    strokeWidth={st === 'running' ? 2.1 : 1.8}
-                    fill="none"
-                    markerEnd="url(#wf-arrow)"
-                    strokeDasharray={st === 'running' ? '7 5' : undefined}
-                    style={
-                      st === 'running' ? { animation: 'fuxDash 0.9s linear infinite' } : undefined
-                    }
-                  />
-                  {!readonly && (
-                    <path
-                      d={d}
-                      stroke="transparent"
-                      strokeWidth={14}
-                      fill="none"
-                      style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                      onClick={(ev) => {
-                        ev.stopPropagation()
-                        onChange(
-                          stages.map((x) => {
-                            if (e.branch) {
-                              if (x.key !== e.from) return x
-                              const cases = { ...(x.cases || {}) }
-                              delete cases[e.branch]
-                              return { ...x, cases }
-                            }
-                            return x.key === e.to
-                              ? { ...x, dependsOn: x.dependsOn.filter((dep) => dep !== e.from) }
-                              : x
-                          }),
-                        )
-                      }}
-                    >
-                      <title>
-                        点击删除{e.branch ? ` ${e.branch.toUpperCase()} 分支` : '依赖'} {e.from} →{' '}
-                        {e.to}
-                      </title>
-                    </path>
-                  )}
-                </g>
+                <path
+                  key={`${edge.from}:${edge.to}:${edge.branch || 'default'}`}
+                  d={d}
+                  stroke={color}
+                  strokeWidth={status === 'running' ? 2.2 : 1.8}
+                  fill="none"
+                  markerEnd="url(#wf-readonly-arrow)"
+                  strokeDasharray={status === 'running' ? '7 5' : undefined}
+                  style={
+                    status === 'running' ? { animation: 'fuxDash 0.9s linear infinite' } : undefined
+                  }
+                  vectorEffect="non-scaling-stroke"
+                />
               )
             })}
-            {connectFrom &&
-              cursor &&
-              (() => {
-                const a = positions.get(connectFrom)
-                if (!a) return null
-                return (
-                  <line
-                    x1={a.x + NODE_W}
-                    y1={a.y + NODE_H / 2}
-                    x2={cursor.x}
-                    y2={cursor.y}
-                    stroke={theme.palette.primary.main}
-                    strokeWidth={1.5}
-                    strokeDasharray="5 4"
-                  />
-                )
-              })()}
           </svg>
 
-          {stages.map((s, i) => {
-            const p = stagePos(s, i)
-            const agentName = agents.find((a) => a.id === s.agentId)?.name || '未绑定'
-            const projectName = projects.find((pp) => pp.id === s.projectId)?.name || '主项目'
-            const isSelected = selected === s.key
-            const isSource = connectFrom === s.key
+          {displayStages.map((stage, index) => {
+            const position = stagePos(stage, index)
+            const size = sizeOf(stage)
+            const agentName = agents.find((agent) => agent.id === stage.agentId)?.name || '未绑定'
+            const projectName =
+              projects.find((project) => project.id === stage.projectId)?.name || '继承主项目'
+            const status = statusOf?.(stage.key)
+            const subworkflow = stage.kind === 'workflow'
+            const condition = stage.kind === 'condition'
+            const snapshot = subworkflow ? snapshotOfStage(stage, workflows) : null
             const hasIncoming =
-              s.dependsOn.length > 0 ||
-              stages.some(
+              stage.dependsOn.length > 0 ||
+              displayStages.some(
                 (source) =>
-                  source.kind === 'condition' && Object.values(source.cases || {}).includes(s.key),
+                  source.kind === 'condition' &&
+                  Object.values(source.cases || {}).includes(stage.key),
               )
-            const status = statusOf?.(s.key)
-            const size = sizeOf(s)
-            const subworkflow = s.kind === 'workflow'
-            const snapshot = subworkflow ? snapshotOfStage(s, workflows) : null
-            const statusBorder =
-              status === 'running'
-                ? 'primary.main'
-                : status === 'succeeded' || status === 'finished'
-                  ? 'success.main'
-                  : status === 'failed' || status === 'cancelled'
-                    ? 'error.main'
-                    : undefined
             return (
               <Paper
-                key={s.key}
+                key={stage.key}
                 elevation={0}
-                onPointerDown={(e) => onNodeDown(e, s)}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onNodeClick(s)
+                data-node={stage.key}
+                role="button"
+                tabIndex={0}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onNodeClick(stage)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onNodeClick(stage)
+                  }
                 }}
                 sx={{
                   position: 'absolute',
-                  left: p.x,
-                  top: p.y,
+                  left: position.x,
+                  top: position.y,
                   width: size.width,
                   height: size.height,
                   p: 1.5,
                   borderRadius: 1,
-                  cursor: readonly ? 'pointer' : connectMode ? 'crosshair' : 'grab',
+                  cursor: 'pointer',
                   userSelect: 'none',
                   border: '2px solid',
-                  borderColor: isSource
-                    ? 'warning.main'
-                    : isSelected
+                  borderColor:
+                    selected === stage.key
                       ? 'primary.main'
-                      : readonly && statusBorder
-                        ? statusBorder
-                        : 'divider',
-                  boxShadow: isSelected ? '0 4px 14px rgba(10,11,8,0.14)' : 'none',
-                  bgcolor: status === 'running' ? 'action.selected' : 'background.paper',
+                      : status === 'running'
+                        ? 'primary.main'
+                        : status === 'succeeded' || status === 'finished'
+                          ? 'success.main'
+                          : status === 'failed' || status === 'cancelled'
+                            ? 'error.main'
+                            : condition
+                              ? 'secondary.main'
+                              : subworkflow
+                                ? 'info.main'
+                                : 'divider',
+                  boxShadow: selected === stage.key ? '0 5px 18px rgba(10,11,8,0.16)' : 'none',
+                  bgcolor:
+                    status === 'running'
+                      ? 'action.selected'
+                      : subworkflow
+                        ? 'background.default'
+                        : 'background.paper',
                   ...(status === 'running'
                     ? {
                         animation: 'fuxNodePulse 1.8s ease-in-out infinite',
                         willChange: 'box-shadow',
                       }
                     : {}),
+                  '&:focus-visible': {
+                    outline: '2px solid',
+                    outlineColor: 'primary.main',
+                    outlineOffset: 3,
+                  },
                 }}
               >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  {subworkflow ? (
+                    <AccountTreeIcon sx={{ fontSize: 15, color: 'info.main' }} />
+                  ) : condition ? (
+                    <CallSplitIcon sx={{ fontSize: 15, color: 'secondary.main' }} />
+                  ) : (
+                    <PsychologyIcon sx={{ fontSize: 15, color: 'primary.main' }} />
+                  )}
                   <Typography variant="body2" fontWeight={700} noWrap sx={{ flexGrow: 1 }}>
-                    {s.name || s.key}
+                    {stage.name || stage.key}
                   </Typography>
                   {status && (
                     <Chip
@@ -794,97 +819,94 @@ export default function WorkflowCanvas({
                           />
                         ) : undefined
                       }
-                      sx={{
-                        height: 18,
-                        fontSize: 10,
-                        ...(status === 'running'
-                          ? { '& .MuiChip-icon': { ml: 0.5, mr: -0.25 } }
-                          : {}),
-                      }}
+                      sx={{ height: 18, fontSize: 10 }}
                     />
                   )}
-                </Box>
+                </Stack>
                 <Typography
                   variant="caption"
                   color="text.secondary"
                   display="block"
                   noWrap
-                  sx={{ fontFamily: MONO_FONT }}
+                  sx={{ mt: 0.35, fontFamily: MONO_FONT }}
                 >
-                  {s.key}
+                  {stage.key}
                 </Typography>
+
                 {subworkflow ? (
                   <SubworkflowBody
                     snapshot={snapshot}
-                    expanded={!!s.expanded}
+                    expanded={!!stage.expanded}
                     statusOf={statusOf}
-                    parentKey={s.key}
+                    parentKey={stage.key}
                   />
                 ) : (
-                  <Stack direction="row" spacing={0.5} sx={{ mt: 1, flexWrap: 'wrap', gap: 0.5 }}>
-                    <Chip
-                      size="small"
-                      label={agentName}
-                      variant="outlined"
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                    <Chip
-                      size="small"
-                      label={projectName}
-                      variant="outlined"
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                    {s.kind === 'condition' && (
+                  <>
+                    <Stack direction="row" spacing={0.5} sx={{ mt: 1, flexWrap: 'wrap', gap: 0.5 }}>
                       <Chip
                         size="small"
-                        label="逻辑判断"
-                        color="secondary"
-                        sx={{ height: 20, fontSize: 10 }}
-                      />
-                    )}
-                    {!hasIncoming && (
-                      <Chip
-                        size="small"
-                        label="入口"
-                        color="primary"
-                        sx={{ height: 20, fontSize: 10 }}
-                      />
-                    )}
-                    {s.when && (
-                      <Chip
-                        size="small"
-                        label={s.when}
-                        color="warning"
+                        label={agentName}
                         variant="outlined"
                         sx={{ height: 20, fontSize: 10 }}
                       />
-                    )}
-                    {s.maxRetries != null && s.maxRetries !== 2 && (
                       <Chip
                         size="small"
-                        label={`重试 ${s.maxRetries}`}
+                        label={projectName}
                         variant="outlined"
                         sx={{ height: 20, fontSize: 10 }}
                       />
+                      {condition && (
+                        <Chip
+                          size="small"
+                          label="逻辑判断"
+                          color="secondary"
+                          sx={{ height: 20, fontSize: 10 }}
+                        />
+                      )}
+                      {!hasIncoming && (
+                        <Chip
+                          size="small"
+                          label="入口"
+                          color="primary"
+                          sx={{ height: 20, fontSize: 10 }}
+                        />
+                      )}
+                      {stage.when && (
+                        <Chip
+                          size="small"
+                          label={stage.when}
+                          color="warning"
+                          variant="outlined"
+                          sx={{ height: 20, fontSize: 10 }}
+                        />
+                      )}
+                      {stage.maxRetries != null && stage.maxRetries !== 2 && (
+                        <Chip
+                          size="small"
+                          label={`重试 ${stage.maxRetries}`}
+                          variant="outlined"
+                          sx={{ height: 20, fontSize: 10 }}
+                        />
+                      )}
+                    </Stack>
+                    {metaOf?.(stage.key) && (
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        display="block"
+                        noWrap
+                        sx={{ mt: 0.5 }}
+                      >
+                        {metaOf(stage.key)}
+                      </Typography>
                     )}
-                  </Stack>
-                )}
-                {metaOf?.(s.key) && (
-                  <Typography
-                    variant="caption"
-                    color="text.secondary"
-                    display="block"
-                    noWrap
-                    sx={{ mt: 0.5 }}
-                  >
-                    {metaOf(s.key)}
-                  </Typography>
+                  </>
                 )}
               </Paper>
             )
           })}
 
-          {stages.length === 0 && (
+          {displayStages.length === 0 && (
             <Box
               sx={{
                 position: 'absolute',
@@ -894,9 +916,51 @@ export default function WorkflowCanvas({
                 pointerEvents: 'none',
               }}
             >
-              <Typography color="text.secondary">点击「添加节点」开始绘制工作流</Typography>
+              <Typography color="text.secondary">工作流还没有节点</Typography>
             </Box>
           )}
+        </Box>
+
+        <Box
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+          sx={{
+            position: 'absolute',
+            right: 12,
+            bottom: 12,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 0.25,
+            bgcolor: 'background.paper',
+            border: '1px solid',
+            borderColor: 'divider',
+            borderRadius: 1,
+            px: 0.5,
+            py: 0.25,
+            boxShadow: '0 3px 12px rgba(10,11,8,0.12)',
+          }}
+        >
+          <Tooltip title="缩小">
+            <IconButton size="small" onClick={() => zoomAt(1 / 1.2)}>
+              <ZoomOutIcon sx={{ fontSize: 16 }} />
+            </IconButton>
+          </Tooltip>
+          <Typography
+            variant="caption"
+            sx={{ minWidth: 40, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}
+          >
+            {Math.round(view.zoom * 100)}%
+          </Typography>
+          <Tooltip title="放大">
+            <IconButton size="small" onClick={() => zoomAt(1.2)}>
+              <ZoomInIcon sx={{ fontSize: 16 }} />
+            </IconButton>
+          </Tooltip>
+          <Tooltip title="适应画布">
+            <IconButton size="small" onClick={() => fitTo(displayStages)}>
+              <FitScreenIcon sx={{ fontSize: 16 }} />
+            </IconButton>
+          </Tooltip>
         </Box>
       </Box>
     </Box>
@@ -925,12 +989,4 @@ function statusChipColor(status: string): 'default' | 'primary' | 'success' | 'e
   if (status === 'failed') return 'error'
   if (status === 'cancelled' || status === 'retrying') return 'warning'
   return 'default'
-}
-
-function nextKey(stages: WorkflowStage[]): string {
-  for (let i = 1; i < 999; i++) {
-    const key = `node-${i}`
-    if (!stages.some((s) => s.key === key)) return key
-  }
-  return `node-${Date.now()}`
 }

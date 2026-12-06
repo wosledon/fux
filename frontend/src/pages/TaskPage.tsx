@@ -2753,7 +2753,7 @@ function WorkflowFlowPanel({
       )}
       <Box
         sx={{
-          height: 320,
+          height: { xs: 380, md: 480 },
           mb: 2.5,
           border: '1px solid',
           borderColor: 'divider',

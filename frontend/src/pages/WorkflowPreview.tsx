@@ -1,7 +1,6 @@
 import { Box, Chip, Paper, Stack, Typography } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
 import AccountTreeIcon from '@mui/icons-material/AccountTree'
-import ViewWeekIcon from '@mui/icons-material/ViewWeek'
 import {
   parseJson,
   type Workflow,
@@ -224,6 +223,24 @@ export function WorkflowThumbnail({
   )
 }
 
+function stageStatusColor(status?: string) {
+  if (status === 'running') return 'primary.main'
+  if (status === 'succeeded' || status === 'finished') return 'success.main'
+  if (status === 'failed' || status === 'cancelled') return 'error.main'
+  if (status === 'skipped') return 'text.disabled'
+  return 'text.secondary'
+}
+
+function stageStatusLabel(status?: string) {
+  if (status === 'running') return '执行中'
+  if (status === 'succeeded' || status === 'finished') return '已完成'
+  if (status === 'failed') return '失败'
+  if (status === 'cancelled') return '已取消'
+  if (status === 'skipped') return '已跳过'
+  if (status === 'retrying') return '重试中'
+  return '待执行'
+}
+
 export function SubworkflowBody({
   snapshot,
   expanded,
@@ -267,7 +284,7 @@ export function SubworkflowBody({
       <Paper
         variant="outlined"
         sx={{
-          height: expanded ? 172 : 76,
+          height: expanded ? 128 : 76,
           p: 0.75,
           bgcolor: 'background.default',
           overflow: 'hidden',
@@ -276,19 +293,49 @@ export function SubworkflowBody({
         <WorkflowThumbnail snapshot={snapshot} statusOf={statusOf} parentKey={parentKey} />
       </Paper>
       {expanded && (
-        <Stack spacing={0.5} sx={{ overflow: 'hidden' }}>
-          {snapshot.lanes.map((lane) => (
-            <Stack key={lane.id} direction="row" spacing={0.75} alignItems="center">
-              <ViewWeekIcon sx={{ fontSize: 13, color: 'text.secondary' }} />
-              <Typography variant="caption" color="text.secondary" noWrap sx={{ flexGrow: 1 }}>
-                {lane.name}
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                {snapshot.stages.filter((stage) => stage.laneId === lane.id).length}
-              </Typography>
-            </Stack>
-          ))}
-        </Stack>
+        <Paper
+          variant="outlined"
+          sx={{ maxHeight: 132, overflowY: 'auto', p: 0.75, bgcolor: 'background.default' }}
+        >
+          <Stack spacing={0.5}>
+            {snapshot.stages.map((stage) => {
+              const statusKey = parentKey ? `${parentKey}--${stage.key}` : stage.key
+              const status = statusOf?.(statusKey)
+              const lane = snapshot.lanes.find((candidate) => candidate.id === stage.laneId)
+              return (
+                <Stack
+                  key={stage.key}
+                  direction="row"
+                  spacing={0.75}
+                  alignItems="center"
+                  sx={{ minHeight: 24 }}
+                >
+                  <Box
+                    sx={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      flexShrink: 0,
+                      bgcolor: stageStatusColor(status),
+                    }}
+                  />
+                  <Typography variant="caption" fontWeight={600} noWrap sx={{ flexGrow: 1 }}>
+                    {stage.name || stage.key}
+                  </Typography>
+                  <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 92 }}>
+                    {lane?.name || '默认阶段'}
+                  </Typography>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={stageStatusLabel(status)}
+                    sx={{ height: 18, fontSize: 9.5, flexShrink: 0 }}
+                  />
+                </Stack>
+              )
+            })}
+          </Stack>
+        </Paper>
       )}
       <Stack direction="row" spacing={0.5} alignItems="center">
         <AccountTreeIcon sx={{ fontSize: 13, color: 'info.main' }} />
