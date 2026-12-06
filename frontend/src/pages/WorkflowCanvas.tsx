@@ -9,7 +9,7 @@ import type { Agent, Project, WorkflowStage } from '../api'
 import { MONO_FONT } from '../theme'
 
 export const NODE_W = 216
-export const NODE_H = 104
+export const NODE_H = 124
 /** 只读状态卡还需要展示运行元信息，略高一些。 */
 export const NODE_H_STATUS = 116
 const GAP_X = 96
@@ -22,6 +22,200 @@ export function stagePos(s: WorkflowStage, index: number): { x: number; y: numbe
   }
 }
 
+/** 根据两节点的相对位置选择端口与贝塞尔路径，避免反向连线穿过节点。 */
+export function edgeGeometry(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  nodeW = NODE_W,
+  nodeH = NODE_H,
+) {
+  const horizontal = (forward: boolean) => {
+    const x1 = forward ? a.x + nodeW : a.x
+    const y1 = a.y + nodeH / 2
+    const x2 = forward ? b.x : b.x + nodeW
+    const y2 = b.y + nodeH / 2
+    if (!forward) {
+      // 反向连线绕过节点上方/下方，避免穿过中间节点
+      const minY = Math.min(a.y, b.y)
+      const detourY = minY >= 96 ? minY - 56 : Math.max(a.y, b.y) + nodeH + 56
+      const lead = 48
+      return {
+        d: `M ${x1} ${y1} C ${x1 - lead} ${y1}, ${x1 - lead} ${detourY}, ${x1 - lead * 1.6} ${detourY} L ${x2 + lead * 1.6} ${detourY} C ${x2 + lead} ${detourY}, ${x2 + lead} ${y2}, ${x2} ${y2}`,
+        labelX: (x1 + x2) / 2,
+        labelY: detourY,
+      }
+    }
+    const bend = Math.max(56, Math.abs(x2 - x1) / 2 + 24)
+    return {
+      d: `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`,
+      labelX: (x1 + x2) / 2,
+      labelY: (y1 + y2) / 2,
+    }
+  }
+  const vertical = (forward: boolean) => {
+    const x1 = a.x + nodeW / 2
+    const y1 = forward ? a.y + nodeH : a.y
+    const x2 = b.x + nodeW / 2
+    const y2 = forward ? b.y : b.y + nodeH
+    if (!forward) {
+      const minX = Math.min(a.x, b.x)
+      const detourX = minX >= 96 ? minX - 56 : Math.max(a.x, b.x) + nodeW + 56
+      const lead = 48
+      return {
+        d: `M ${x1} ${y1} C ${x1} ${y1 - lead}, ${detourX} ${y1 - lead}, ${detourX} ${y1 - lead * 1.6} L ${detourX} ${y2 + lead * 1.6} C ${detourX} ${y2 + lead}, ${x2} ${y2 + lead}, ${x2} ${y2}`,
+        labelX: detourX,
+        labelY: (y1 + y2) / 2,
+      }
+    }
+    const bend = Math.max(48, Math.abs(y2 - y1) / 2 + 20)
+    return {
+      d: `M ${x1} ${y1} C ${x1} ${y1 + bend}, ${x2} ${y2 - bend}, ${x2} ${y2}`,
+      labelX: (x1 + x2) / 2,
+      labelY: (y1 + y2) / 2,
+    }
+  }
+
+  if (b.x >= a.x + nodeW + 16) return horizontal(true)
+  if (b.x + nodeW + 16 <= a.x) return horizontal(false)
+  if (b.y >= a.y + nodeH + 16) return vertical(true)
+  if (b.y + nodeH + 16 <= a.y) return vertical(false)
+
+  const dx = b.x + nodeW / 2 - (a.x + nodeW / 2)
+  const dy = b.y + nodeH / 2 - (a.y + nodeH / 2)
+  return Math.abs(dx) >= Math.abs(dy) ? horizontal(dx >= 0) : vertical(dy >= 0)
+}
+
+type Point = { x: number; y: number }
+
+/** 把正交折线拐角变成圆角，保持连线方向清晰但不生硬。 */
+function roundedPolyline(points: Point[], radius = 12) {
+  const clean = points.filter(
+    (point, index) =>
+      index === 0 ||
+      Math.hypot(point.x - points[index - 1].x, point.y - points[index - 1].y) > 0.01,
+  )
+  if (clean.length < 2) return ''
+  let path = `M ${clean[0].x} ${clean[0].y}`
+  for (let index = 1; index < clean.length - 1; index++) {
+    const previous = clean[index - 1]
+    const current = clean[index]
+    const next = clean[index + 1]
+    const incoming = Math.hypot(current.x - previous.x, current.y - previous.y)
+    const outgoing = Math.hypot(next.x - current.x, next.y - current.y)
+    if (incoming < 0.01 || outgoing < 0.01) continue
+    const cross =
+      (current.x - previous.x) * (next.y - current.y) -
+      (current.y - previous.y) * (next.x - current.x)
+    const dot =
+      (current.x - previous.x) * (next.x - current.x) +
+      (current.y - previous.y) * (next.y - current.y)
+    if (Math.abs(cross) < 0.01 && dot > 0) continue
+    const cornerRadius = Math.min(radius, incoming / 2, outgoing / 2)
+    const before = {
+      x: current.x - ((current.x - previous.x) / incoming) * cornerRadius,
+      y: current.y - ((current.y - previous.y) / incoming) * cornerRadius,
+    }
+    const after = {
+      x: current.x + ((next.x - current.x) / outgoing) * cornerRadius,
+      y: current.y + ((next.y - current.y) / outgoing) * cornerRadius,
+    }
+    path += ` L ${before.x} ${before.y} Q ${current.x} ${current.y} ${after.x} ${after.y}`
+  }
+  const last = clean[clean.length - 1]
+  return `${path} L ${last.x} ${last.y}`
+}
+
+/** 编辑器端口连线：正向走左右端口，反向依赖优先从节点顶部或底部进入。 */
+export function portEdgeGeometry(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  nodeW = NODE_W,
+  nodeH = NODE_H,
+  fromOffsetY = 0,
+) {
+  const x1 = a.x + nodeW
+  const y1 = a.y + nodeH / 2 + fromOffsetY
+  const x2 = b.x
+  const y2 = b.y + nodeH / 2
+
+  if (x2 >= x1 + 16) {
+    const midX = (x1 + x2) / 2
+    return {
+      d:
+        Math.abs(y2 - y1) < 1
+          ? `M ${x1} ${y1} L ${x2} ${y2}`
+          : roundedPolyline(
+              [
+                { x: x1, y: y1 },
+                { x: midX, y: y1 },
+                { x: midX, y: y2 },
+                { x: x2, y: y2 },
+              ],
+              14,
+            ),
+      labelX: midX,
+      labelY: (y1 + y2) / 2,
+    }
+  }
+
+  const lead = 36
+  const targetCenterX = b.x + nodeW / 2
+  const sourceBottom = a.y + nodeH
+  const targetBottom = b.y + nodeH
+
+  if (b.y >= sourceBottom + 48) {
+    const detourY = (sourceBottom + b.y) / 2
+    return {
+      d: roundedPolyline(
+        [
+          { x: x1, y: y1 },
+          { x: x1 + lead, y: y1 },
+          { x: x1 + lead, y: detourY },
+          { x: targetCenterX, y: detourY },
+          { x: targetCenterX, y: b.y },
+        ],
+        12,
+      ),
+      labelX: (x1 + lead + targetCenterX) / 2,
+      labelY: detourY,
+    }
+  }
+
+  if (a.y >= targetBottom + 48) {
+    const detourY = (a.y + targetBottom) / 2
+    return {
+      d: roundedPolyline(
+        [
+          { x: x1, y: y1 },
+          { x: x1 + lead, y: y1 },
+          { x: x1 + lead, y: detourY },
+          { x: targetCenterX, y: detourY },
+          { x: targetCenterX, y: targetBottom },
+        ],
+        12,
+      ),
+      labelX: (x1 + lead + targetCenterX) / 2,
+      labelY: detourY,
+    }
+  }
+
+  const detourY = Math.min(a.y, b.y) - 48
+  return {
+    d: roundedPolyline(
+      [
+        { x: x1, y: y1 },
+        { x: x1 + lead, y: y1 },
+        { x: x1 + lead, y: detourY },
+        { x: targetCenterX, y: detourY },
+        { x: targetCenterX, y: b.y },
+      ],
+      12,
+    ),
+    labelX: (x1 + lead + targetCenterX) / 2,
+    labelY: detourY,
+  }
+}
+
 /** 保存前补齐坐标，保证重开画布时布局稳定。 */
 export function normalizeStages(stages: WorkflowStage[]): WorkflowStage[] {
   return stages.map((s, i) => ({ ...s, ...stagePos(s, i) }))
@@ -29,23 +223,32 @@ export function normalizeStages(stages: WorkflowStage[]): WorkflowStage[] {
 
 /** 按依赖层级自动布局。 */
 export function autoLayout(stages: WorkflowStage[]): WorkflowStage[] {
-  const byKey = new Map(stages.map((s) => [s.key, s]))
-  const levelOf = (s: WorkflowStage, depth = 0): number => {
-    const upstream = [...s.dependsOn, ...Object.values(s.cases || {})]
-    if (upstream.length === 0 || depth > 50) return 0
-    return (
-      1 +
-      Math.max(
-        ...upstream.map((k) => {
-          const d = byKey.get(k)
-          return d ? levelOf(d, depth + 1) : 0
-        }),
-      )
-    )
+  const incoming = new Map<string, string[]>()
+  stages.forEach((s) => incoming.set(s.key, []))
+  for (const s of stages) {
+    for (const dep of s.dependsOn) incoming.get(s.key)?.push(dep)
+    if (s.kind === 'condition') {
+      for (const target of Object.values(s.cases || {})) {
+        incoming.get(target)?.push(s.key)
+      }
+    }
   }
+
+  const memo = new Map<string, number>()
+  const levelOf = (key: string, depth = 0): number => {
+    const cached = memo.get(key)
+    if (cached !== undefined) return cached
+    if (depth > 50) return 0
+    const parents = incoming.get(key) || []
+    let level = 0
+    for (const parent of parents) level = Math.max(level, levelOf(parent, depth + 1) + 1)
+    memo.set(key, level)
+    return level
+  }
+
   const counters = new Map<number, number>()
   return stages.map((s) => {
-    const lv = levelOf(s)
+    const lv = levelOf(s.key)
     const idx = counters.get(lv) || 0
     counters.set(lv, idx + 1)
     return { ...s, x: 48 + lv * (NODE_W + GAP_X), y: 48 + idx * (NODE_H + GAP_Y) }
@@ -62,11 +265,16 @@ export function reaches(
   if (from === target) return true
   if (seen.has(from)) return false
   seen.add(from)
-  const s = stages.find((x) => x.key === from)
-  return (
-    !!s &&
-    [...s.dependsOn, ...Object.values(s.cases || {})].some((d) => reaches(stages, d, target, seen))
-  )
+  const stage = stages.find((s) => s.key === from)
+  if (!stage) return false
+  const upstream = [...stage.dependsOn]
+  // 逻辑分支指向 target，表示该逻辑节点是 target 的上游。
+  for (const s of stages) {
+    if (s.kind === 'condition' && Object.values(s.cases || {}).includes(from)) {
+      upstream.push(s.key)
+    }
+  }
+  return upstream.some((dep) => reaches(stages, dep, target, seen))
 }
 
 type Props = {
@@ -94,7 +302,6 @@ export default function WorkflowCanvas({
   metaOf,
 }: Props) {
   const theme = useTheme()
-  const edgeColor = theme.palette.text.secondary
   const nodeH = readonly ? NODE_H_STATUS : NODE_H
   const canvasRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ key: string; dx: number; dy: number } | null>(null)
@@ -190,7 +397,7 @@ export default function WorkflowCanvas({
         key,
         name: `节点 ${index + 1}`,
         agentId: agents[0]?.id || '',
-        dependsOn: anchor ? [anchor.key] : [],
+        dependsOn: [],
         x: pos.x + NODE_W + GAP_X,
         y: pos.y,
       },
@@ -301,18 +508,13 @@ export default function WorkflowCanvas({
                 markerHeight="7"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill={edgeColor} />
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke" />
               </marker>
             </defs>
             {edges.map((e, i) => {
               const a = positions.get(e.from)!
               const b = positions.get(e.to)!
-              const x1 = a.x + NODE_W,
-                y1 = a.y + nodeH / 2
-              const x2 = b.x,
-                y2 = b.y + nodeH / 2
-              const mid = Math.max(40, Math.abs(x2 - x1) / 2)
-              const d = `M ${x1} ${y1} C ${x1 + mid} ${y1}, ${x2 - mid} ${y2}, ${x2} ${y2}`
+              const { d } = edgeGeometry(a, b, NODE_W, nodeH)
               const st = statusOf?.(e.to)
               const color =
                 e.branch === 'true'
@@ -397,6 +599,12 @@ export default function WorkflowCanvas({
             const projectName = projects.find((pp) => pp.id === s.projectId)?.name || '主项目'
             const isSelected = selected === s.key
             const isSource = connectFrom === s.key
+            const hasIncoming =
+              s.dependsOn.length > 0 ||
+              stages.some(
+                (source) =>
+                  source.kind === 'condition' && Object.values(source.cases || {}).includes(s.key),
+              )
             const status = statusOf?.(s.key)
             const statusBorder =
               status === 'running'
@@ -502,7 +710,7 @@ export default function WorkflowCanvas({
                       sx={{ height: 20, fontSize: 10 }}
                     />
                   )}
-                  {s.dependsOn.length === 0 && (
+                  {!hasIncoming && (
                     <Chip
                       size="small"
                       label="入口"

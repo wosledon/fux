@@ -41,7 +41,6 @@ import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutline'
 import HistoryIcon from '@mui/icons-material/History'
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined'
 import AccountTreeIcon from '@mui/icons-material/AccountTree'
-import CategoryIcon from '@mui/icons-material/Category'
 import InboxIcon from '@mui/icons-material/Inbox'
 import RocketLaunchIcon from '@mui/icons-material/RocketLaunch'
 import RateReviewIcon from '@mui/icons-material/RateReview'
@@ -982,6 +981,23 @@ function renderTemplate(tpl: string, vars: Record<string, string>): string {
   return tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`)
 }
 
+function variablesOfType(type: TaskType): TaskTypeVariable[] {
+  const declared = parseJson<TaskTypeVariable[]>(type.variablesSchema, [])
+  if (declared.length > 0) return declared
+  // 兼容旧数据：变量定义为空时，从标题和内容模板占位符推导输入项。
+  const variables: TaskTypeVariable[] = []
+  const seen = new Set<string>()
+  for (const template of [type.titleTemplate, type.contentTemplate]) {
+    for (const match of template.matchAll(/\{\{(\w+)\}\}/g)) {
+      const name = match[1]
+      if (seen.has(name)) continue
+      seen.add(name)
+      variables.push({ name, label: name === 'title' ? '标题' : name, required: true })
+    }
+  }
+  return variables
+}
+
 function CreateTaskDialog({
   open,
   onClose,
@@ -1012,7 +1028,7 @@ function CreateTaskDialog({
   const [vars, setVars] = useState<Record<string, string>>({})
   const [err, setErr] = useState('')
   const type = types.find((taskType) => taskType.id === typeId)
-  const schema = parseJson<TaskTypeVariable[]>(type?.variablesSchema, [])
+  const schema = type ? variablesOfType(type) : []
   const previewVars = useMemo(() => {
     const values: Record<string, string> = {}
     for (const variable of schema) {
@@ -1044,7 +1060,7 @@ function CreateTaskDialog({
       setLaneId('')
       return
     }
-    const nextSchema = parseJson<TaskTypeVariable[]>(nextType.variablesSchema, [])
+    const nextSchema = variablesOfType(nextType)
     const nextDefaults = parseJson<TaskTypeDefaults>(nextType.defaults, {})
     setVars(
       Object.fromEntries(
@@ -1168,65 +1184,46 @@ function CreateTaskDialog({
 
       <DialogContent sx={{ p: 0 }}>
         <Box sx={{ px: { xs: 2.5, sm: 3 }, pt: 2.5 }}>
-          <Typography variant="overline" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-            从模板开始
-          </Typography>
-          <Box sx={{ display: 'flex', gap: 1, overflowX: 'auto', pb: 1 }}>
-            <Paper
-              elevation={0}
-              onClick={() => selectType('')}
-              sx={{
-                minWidth: 136,
-                p: 1.25,
-                borderRadius: 1,
-                cursor: 'pointer',
-                border: '1px solid',
-                borderColor: !typeId ? 'primary.main' : 'divider',
-                bgcolor: !typeId
-                  ? (theme) => alpha(theme.palette.primary.main, 0.06)
-                  : 'background.paper',
-                transition: 'border-color .15s, background-color .15s',
-                '&:hover': { borderColor: !typeId ? 'primary.main' : 'text.primary' },
-              }}
-            >
-              <AddIcon fontSize="small" color={!typeId ? 'primary' : 'disabled'} />
-              <Typography variant="body2" fontWeight={650} sx={{ mt: 0.75 }}>
-                自由创建
-              </Typography>
-              <Typography variant="caption" color="text.secondary" display="block">
-                从空白任务开始
-              </Typography>
-            </Paper>
-            {types.map((t) => (
-              <Paper
-                key={t.id}
-                elevation={0}
-                onClick={() => selectType(t.id)}
-                sx={{
-                  minWidth: 156,
-                  p: 1.25,
-                  borderRadius: 1,
-                  cursor: 'pointer',
-                  border: '1px solid',
-                  borderColor: typeId === t.id ? 'primary.main' : 'divider',
-                  bgcolor:
-                    typeId === t.id
-                      ? (theme) => alpha(theme.palette.primary.main, 0.06)
-                      : 'background.paper',
-                  transition: 'border-color .15s, background-color .15s',
-                  '&:hover': { borderColor: typeId === t.id ? 'primary.main' : 'text.primary' },
-                }}
-              >
-                <CategoryIcon fontSize="small" color={typeId === t.id ? 'primary' : 'disabled'} />
-                <Typography variant="body2" fontWeight={650} noWrap sx={{ mt: 0.75 }}>
-                  {t.name}
-                </Typography>
-                <Typography variant="caption" color="text.secondary" display="block">
-                  使用预设变量与结构
-                </Typography>
-              </Paper>
+          <TextField
+            select
+            fullWidth
+            size="small"
+            label="任务类型"
+            value={typeId}
+            onChange={(event) => selectType(event.target.value)}
+            helperText={
+              type
+                ? `使用「${type.name}」的 ${schema.length} 个变量与内容结构`
+                : '不选择模板时，手动填写任务标题和内容'
+            }
+          >
+            <MenuItem value="">
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
+                <AddIcon fontSize="small" color="action" />
+                <Box>
+                  <Typography variant="body2">自由创建</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    从空白任务开始
+                  </Typography>
+                </Box>
+              </Box>
+            </MenuItem>
+            {types.map((taskType) => (
+              <MenuItem key={taskType.id} value={taskType.id}>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25, py: 0.5 }}>
+                  <Box sx={{ fontSize: 18, lineHeight: 1 }} aria-hidden>
+                    {taskType.icon}
+                  </Box>
+                  <Box>
+                    <Typography variant="body2">{taskType.name}</Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      使用预设变量与结构
+                    </Typography>
+                  </Box>
+                </Box>
+              </MenuItem>
             ))}
-          </Box>
+          </TextField>
         </Box>
 
         <Box

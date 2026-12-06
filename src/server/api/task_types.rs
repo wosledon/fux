@@ -77,8 +77,38 @@ struct TypeReq {
 }
 
 pub fn parse_variables_schema(t: &TaskType) -> ApiResult<Vec<TaskTypeVariable>> {
-    serde_json::from_str(&t.variables_schema)
-        .map_err(|e| ApiError::bad_request(format!("任务类型变量定义损坏：{e}")))
+    let mut variables: Vec<TaskTypeVariable> = serde_json::from_str(&t.variables_schema)
+        .map_err(|e| ApiError::bad_request(format!("任务类型变量定义损坏：{e}")))?;
+    // 兼容旧数据与手工配置：模板引用了变量但变量定义为空时，从占位符推导输入项。
+    if variables.is_empty() {
+        let mut seen = HashSet::new();
+        for template in [&t.title_template, &t.content_template] {
+            let mut rest = template.as_str();
+            while let Some(start) = rest.find("{{") {
+                let after = &rest[start + 2..];
+                let Some(end) = after.find("}}") else { break };
+                let name = &after[..end];
+                if crate::server::workflow::valid_variable_key(name)
+                    && seen.insert(name.to_string())
+                {
+                    variables.push(TaskTypeVariable {
+                        name: name.to_string(),
+                        label: Some(if name == "title" {
+                            "标题".into()
+                        } else {
+                            name.to_string()
+                        }),
+                        description: None,
+                        required: true,
+                        default: None,
+                        options: vec![],
+                    });
+                }
+                rest = &after[end + 2..];
+            }
+        }
+    }
+    Ok(variables)
 }
 
 pub fn parse_defaults(t: &TaskType) -> ApiResult<TaskTypeDefaults> {
@@ -455,6 +485,36 @@ mod tests {
             variables_schema: "[]".into(),
             defaults: "{}".into(),
         }
+    }
+
+    #[test]
+    fn empty_schema_infers_unique_template_variables() {
+        let task_type = task_type();
+        let variables = parse_variables_schema(&task_type).unwrap();
+        assert_eq!(
+            variables
+                .iter()
+                .map(|variable| variable.name.as_str())
+                .collect::<Vec<_>>(),
+            ["title", "content"]
+        );
+        assert!(variables.iter().all(|variable| variable.required));
+
+        let explicit = TaskType {
+            variables_schema: serde_json::to_string(&[TaskTypeVariable {
+                name: "content".into(),
+                label: Some("内容".into()),
+                description: None,
+                required: false,
+                default: Some(json!("默认内容")),
+                options: vec![],
+            }])
+            .unwrap(),
+            ..task_type
+        };
+        let variables = parse_variables_schema(&explicit).unwrap();
+        assert_eq!(variables.len(), 1, "显式定义不应被模板推导覆盖");
+        assert!(!variables[0].required);
     }
 
     #[test]

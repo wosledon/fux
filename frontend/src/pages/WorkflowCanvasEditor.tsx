@@ -1,16 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Box, Button, Chip, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
-import { useTheme } from '@mui/material/styles'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Box,
+  Button,
+  Chip,
+  IconButton,
+  Menu,
+  MenuItem,
+  Paper,
+  Stack,
+  Tooltip,
+  Typography,
+} from '@mui/material'
+import { alpha, useTheme } from '@mui/material/styles'
 import AddIcon from '@mui/icons-material/Add'
 import AutoFixHighIcon from '@mui/icons-material/AutoFixHigh'
 import CallSplitIcon from '@mui/icons-material/CallSplit'
 import FitScreenIcon from '@mui/icons-material/FitScreen'
-import LinkIcon from '@mui/icons-material/Link'
+import PsychologyIcon from '@mui/icons-material/Psychology'
 import ZoomInIcon from '@mui/icons-material/ZoomIn'
 import ZoomOutIcon from '@mui/icons-material/ZoomOut'
-import type { Agent, Project, WorkflowStage } from '../api'
+import type { Agent, Project, WorkflowStage, WorkflowStageKind } from '../api'
 import { MONO_FONT } from '../theme'
-import { NODE_H, NODE_W, autoLayout, reaches, stagePos } from './WorkflowCanvas'
+import { NODE_H, NODE_W, autoLayout, portEdgeGeometry, reaches, stagePos } from './WorkflowCanvas'
 
 type Props = {
   stages: WorkflowStage[]
@@ -19,11 +30,41 @@ type Props = {
   selected: string | null
   onChange: (next: WorkflowStage[]) => void
   onSelect: (key: string | null) => void
+  onAddNode: (kind: WorkflowStageKind, sourceKey?: string, branch?: 'true' | 'false') => void
 }
 
-const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v))
+type ConnectionDrag = {
+  from: string
+  branch?: 'true' | 'false'
+  start: { x: number; y: number }
+  pointerStart: { x: number; y: number }
+  current: { x: number; y: number }
+  target: string | null
+  valid: boolean
+  dragging: boolean
+}
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 const MIN_ZOOM = 0.35
 const MAX_ZOOM = 2.2
+const branchOffset = (branch?: 'true' | 'false') =>
+  branch === 'true' ? -18 : branch === 'false' ? 18 : 0
+
+/** 自由拖拽时使用圆角正交路径，避免贝塞尔曲线在反向拖动时绕成环。 */
+function previewPath(start: { x: number; y: number }, end: { x: number; y: number }) {
+  const dy = end.y - start.y
+  if (Math.abs(dy) < 1) return `M ${start.x} ${start.y} L ${end.x} ${end.y}`
+  const lead = 56
+  const elbowX = start.x + lead
+  if (Math.abs(end.x - elbowX) < 1) {
+    return `M ${start.x} ${start.y} L ${elbowX} ${start.y} L ${elbowX} ${end.y} L ${end.x} ${end.y}`
+  }
+  const midX = elbowX + (end.x - elbowX) / 2
+  const radius = Math.max(0, Math.min(12, Math.abs(end.x - elbowX) / 2, Math.abs(dy) / 2))
+  const directionX = end.x >= elbowX ? 1 : -1
+  const directionY = dy >= 0 ? 1 : -1
+  return `M ${start.x} ${start.y} L ${midX - directionX * radius} ${start.y} Q ${midX} ${start.y} ${midX} ${start.y + directionY * radius} L ${midX} ${end.y - directionY * radius} Q ${midX} ${end.y} ${midX + directionX * radius} ${end.y} L ${end.x} ${end.y}`
+}
 
 export default function WorkflowCanvasEditor({
   stages,
@@ -32,209 +73,396 @@ export default function WorkflowCanvasEditor({
   selected,
   onChange,
   onSelect,
+  onAddNode,
 }: Props) {
   const theme = useTheme()
-  const edgeColor = theme.palette.text.secondary
   const canvasRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<{ key: string; dx: number; dy: number; moved: boolean } | null>(null)
-  const suppressNodeClickRef = useRef(false)
   const panRef = useRef<{ sx: number; sy: number; ox: number; oy: number; moved: boolean } | null>(
     null,
   )
+  const suppressNodeClickRef = useRef(false)
   const suppressCanvasClickRef = useRef(false)
   const fittedRef = useRef(false)
+  const userMovedRef = useRef(false)
   const [view, setView] = useState({ x: 0, y: 0, zoom: 1 })
-  const [connectMode, setConnectMode] = useState(false)
-  const [connectFrom, setConnectFrom] = useState<string | null>(null)
-  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
+  const viewRef = useRef(view)
+  const stagesRef = useRef(stages)
+  const [connection, setConnection] = useState<ConnectionDrag | null>(null)
+  const connectionRef = useRef<ConnectionDrag | null>(null)
   const [hint, setHint] = useState('')
-  const [selectedPort, setSelectedPort] = useState<{
+  const [addMenu, setAddMenu] = useState<{
     key: string
-    branch: 'true' | 'false'
+    branch?: 'true' | 'false'
+    anchorEl: HTMLElement
   } | null>(null)
 
   const positions = useMemo(() => {
     const map = new Map<string, { x: number; y: number }>()
-    stages.forEach((s, i) => map.set(s.key, stagePos(s, i)))
+    stages.forEach((stage, index) => map.set(stage.key, stagePos(stage, index)))
     return map
   }, [stages])
 
-  const worldW = Math.max(1600, ...stages.map((s) => (positions.get(s.key)?.x || 0) + NODE_W + 480))
-  const worldH = Math.max(1000, ...stages.map((s) => (positions.get(s.key)?.y || 0) + NODE_H + 480))
+  const world = useMemo(() => {
+    const points = stages.map((stage, index) => stagePos(stage, index))
+    const minX = Math.min(0, ...points.map((point) => point.x)) - 480
+    const minY = Math.min(0, ...points.map((point) => point.y)) - 480
+    const maxX = Math.max(1600, ...points.map((point) => point.x + NODE_W + 480))
+    const maxY = Math.max(1000, ...points.map((point) => point.y + NODE_H + 480))
+    return { minX, minY, width: maxX - minX, height: maxY - minY }
+  }, [stages])
 
-  const toWorld = (clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect()
-    return {
-      x: (clientX - (rect?.left || 0) - view.x) / view.zoom,
-      y: (clientY - (rect?.top || 0) - view.y) / view.zoom,
-    }
-  }
-
-  const zoomAt = (factor: number, mx?: number, my?: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect()
-    const px = mx ?? (rect ? rect.width / 2 : 0)
-    const py = my ?? (rect ? rect.height / 2 : 0)
-    setView((v) => {
-      const zoom = clamp(v.zoom * factor, MIN_ZOOM, MAX_ZOOM)
-      return { zoom, x: px - (px - v.x) * (zoom / v.zoom), y: py - (py - v.y) * (zoom / v.zoom) }
-    })
-  }
-
-  const fitTo = useCallback((list: WorkflowStage[]) => {
-    const el = canvasRef.current
-    if (!el || list.length === 0) return
-    const rect = el.getBoundingClientRect()
-    if (rect.width <= 0 || rect.height <= 0) return
-    const pts = list.map((s, i) => stagePos(s, i))
-    const minX = Math.min(...pts.map((p) => p.x))
-    const maxX = Math.max(...pts.map((p) => p.x + NODE_W))
-    const minY = Math.min(...pts.map((p) => p.y))
-    const maxY = Math.max(...pts.map((p) => p.y + NODE_H))
-    const pad = 64
-    const zoom = clamp(
-      Math.min(
-        (rect.width - pad * 2) / Math.max(1, maxX - minX),
-        (rect.height - pad * 2) / Math.max(1, maxY - minY),
-      ),
-      MIN_ZOOM,
-      1.3,
-    )
-    setView({
-      zoom,
-      x: (rect.width - (maxX - minX) * zoom) / 2 - minX * zoom,
-      y: (rect.height - (maxY - minY) * zoom) / 2 - minY * zoom,
-    })
+  const updateView = useCallback((next: { x: number; y: number; zoom: number }) => {
+    viewRef.current = next
+    setView(next)
   }, [])
 
-  // 首次拿到节点后自动适应画布
+  const updateConnection = useCallback((next: ConnectionDrag | null) => {
+    connectionRef.current = next
+    setConnection(next)
+  }, [])
+
+  useEffect(() => {
+    stagesRef.current = stages
+  }, [stages])
+
+  const toWorld = useCallback((clientX: number, clientY: number) => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    const current = viewRef.current
+    return {
+      x: (clientX - (rect?.left || 0) - current.x) / current.zoom,
+      y: (clientY - (rect?.top || 0) - current.y) / current.zoom,
+    }
+  }, [])
+
+  const zoomAt = useCallback(
+    (factor: number, mx?: number, my?: number) => {
+      const rect = canvasRef.current?.getBoundingClientRect()
+      const px = mx ?? (rect ? rect.width / 2 : 0)
+      const py = my ?? (rect ? rect.height / 2 : 0)
+      const current = viewRef.current
+      const zoom = clamp(current.zoom * factor, MIN_ZOOM, MAX_ZOOM)
+      updateView({
+        zoom,
+        x: px - (px - current.x) * (zoom / current.zoom),
+        y: py - (py - current.y) * (zoom / current.zoom),
+      })
+      userMovedRef.current = true
+    },
+    [updateView],
+  )
+
+  const fitTo = useCallback(
+    (list: WorkflowStage[]) => {
+      const element = canvasRef.current
+      if (!element || list.length === 0) return
+      const rect = element.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const points = list.map((stage, index) => stagePos(stage, index))
+      const minX = Math.min(...points.map((point) => point.x))
+      const maxX = Math.max(...points.map((point) => point.x + NODE_W))
+      const minY = Math.min(...points.map((point) => point.y))
+      const maxY = Math.max(...points.map((point) => point.y + NODE_H))
+      const pad = 56
+      const zoom = clamp(
+        Math.min(
+          (rect.width - pad * 2) / Math.max(1, maxX - minX),
+          (rect.height - pad * 2) / Math.max(1, maxY - minY),
+        ),
+        MIN_ZOOM,
+        1.25,
+      )
+      updateView({
+        zoom,
+        x: (rect.width - (maxX - minX) * zoom) / 2 - minX * zoom,
+        y: (rect.height - (maxY - minY) * zoom) / 2 - minY * zoom,
+      })
+      userMovedRef.current = false
+    },
+    [updateView],
+  )
+
   useEffect(() => {
     if (fittedRef.current || stages.length === 0) return
     fittedRef.current = true
-    requestAnimationFrame(() => fitTo(stages))
-  }, [stages, fitTo])
+    const frame = requestAnimationFrame(() => fitTo(stages))
+    return () => cancelAnimationFrame(frame)
+  }, [fitTo, stages])
 
-  // 滚轮缩放（原生监听以支持 preventDefault）
   useEffect(() => {
-    const el = canvasRef.current
-    if (!el) return
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault()
-      const rect = el.getBoundingClientRect()
-      const mx = e.clientX - rect.left
-      const my = e.clientY - rect.top
-      setView((v) => {
-        const zoom = clamp(v.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), MIN_ZOOM, MAX_ZOOM)
-        return { zoom, x: mx - (mx - v.x) * (zoom / v.zoom), y: my - (my - v.y) * (zoom / v.zoom) }
-      })
+    const element = canvasRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (!userMovedRef.current && stagesRef.current.length > 0) fitTo(stagesRef.current)
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [fitTo])
+
+  useEffect(() => {
+    const element = canvasRef.current
+    if (!element) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const rect = element.getBoundingClientRect()
+      zoomAt(event.deltaY < 0 ? 1.1 : 1 / 1.1, event.clientX - rect.left, event.clientY - rect.top)
     }
-    el.addEventListener('wheel', onWheel, { passive: false })
-    return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [zoomAt])
 
-  const onNodeDown = (e: React.PointerEvent, s: WorkflowStage) => {
-    if (connectMode || e.button !== 0) return
-    e.stopPropagation()
-    suppressNodeClickRef.current = false
-    const p = positions.get(s.key)
-    if (!p) return
-    const w = toWorld(e.clientX, e.clientY)
-    dragRef.current = { key: s.key, dx: w.x - p.x, dy: w.y - p.y, moved: false }
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  const applyConnection = useCallback(
+    (candidate: ConnectionDrag) => {
+      if (!candidate.target || !candidate.valid) return false
+      const list = stagesRef.current
+      if (candidate.branch) {
+        onChange(
+          list.map((stage) =>
+            stage.key === candidate.from
+              ? {
+                  ...stage,
+                  cases: { ...(stage.cases || {}), [candidate.branch!]: candidate.target! },
+                }
+              : stage,
+          ),
+        )
+      } else {
+        const target = list.find((stage) => stage.key === candidate.target)
+        if (!target || target.dependsOn.includes(candidate.from)) return false
+        onChange(
+          list.map((stage) =>
+            stage.key === candidate.target
+              ? { ...stage, dependsOn: [...stage.dependsOn, candidate.from] }
+              : stage,
+          ),
+        )
+      }
+      return true
+    },
+    [onChange],
+  )
+
+  const targetAtPoint = (point: { x: number; y: number }) => {
+    const padding = 18
+    for (let index = stagesRef.current.length - 1; index >= 0; index--) {
+      const stage = stagesRef.current[index]
+      const position = stagePos(stage, index)
+      if (
+        point.x >= position.x - padding &&
+        point.x <= position.x + NODE_W + padding &&
+        point.y >= position.y - padding &&
+        point.y <= position.y + NODE_H + padding
+      ) {
+        return stage.key
+      }
+    }
+    return null
   }
 
-  const onNodeMove = (e: React.PointerEvent) => {
-    const drag = dragRef.current
-    if (!drag) return
-    const w = toWorld(e.clientX, e.clientY)
-    const x = Math.round((w.x - drag.dx) / 8) * 8
-    const y = Math.round((w.y - drag.dy) / 8) * 8
-    const cur = positions.get(drag.key)
-    if (!cur || (cur.x === x && cur.y === y)) return
-    drag.moved = true
-    onChange(stages.map((s) => (s.key === drag.key ? { ...s, x, y } : s)))
+  const moveConnection = (event: React.PointerEvent) => {
+    const current = connectionRef.current
+    if (!current) return
+    event.stopPropagation()
+    const point = toWorld(event.clientX, event.clientY)
+    const rawTarget = targetAtPoint(point)
+    const target = rawTarget === current.from ? null : rawTarget
+    const valid = !!target && !reaches(stagesRef.current, current.from, target)
+    const dragging =
+      current.dragging ||
+      Math.hypot(event.clientX - current.pointerStart.x, event.clientY - current.pointerStart.y) > 4
+    updateConnection({ ...current, current: point, target, valid, dragging })
+    const targetStage = stagesRef.current.find((stage) => stage.key === target)
+    if (!target) setHint('拖到目标节点，或点击目标节点完成连线')
+    else if (!valid) setHint('不能这样连：会形成循环依赖')
+    else
+      setHint(
+        dragging
+          ? `松开连接到「${targetStage?.name || target}」`
+          : `点击「${targetStage?.name || target}」完成连线`,
+      )
   }
 
-  const onNodeUp = (e: React.PointerEvent) => {
-    if (dragRef.current?.moved) suppressNodeClickRef.current = true
-    dragRef.current = null
+  const endConnection = (event: React.PointerEvent) => {
+    const current = connectionRef.current
+    if (!current) return
+    event.stopPropagation()
+    const point = toWorld(event.clientX, event.clientY)
+    const rawTarget = targetAtPoint(point)
+    const target = rawTarget === current.from ? null : rawTarget
+    const candidate = {
+      ...current,
+      current: point,
+      target,
+      valid: !!target && !reaches(stagesRef.current, current.from, target),
+      dragging: true,
+    }
+    if (!current.dragging) {
+      setHint('已选择起点，点击目标节点完成连线；点击空白处取消')
+    } else if (candidate.target && candidate.valid) {
+      applyConnection(candidate)
+      setHint('')
+      updateConnection(null)
+    } else if (candidate.target) {
+      setHint('不能这样连：会形成循环依赖')
+      updateConnection(null)
+    } else {
+      setHint('')
+      updateConnection(null)
+    }
     try {
-      ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+      ;(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId)
     } catch {
       /* ignore */
     }
   }
 
-  const onNodeClick = (s: WorkflowStage) => {
+  const cancelConnection = (event: React.PointerEvent) => {
+    event.stopPropagation()
+    updateConnection(null)
+    setHint('')
+  }
+
+  const outputPortPoint = (key: string, branch?: 'true' | 'false') => {
+    const position = positions.get(key)
+    return position
+      ? { x: position.x + NODE_W, y: position.y + NODE_H / 2 + branchOffset(branch) }
+      : null
+  }
+
+  const startConnection = (
+    event: React.PointerEvent | React.KeyboardEvent,
+    key: string,
+    branch?: 'true' | 'false',
+  ) => {
+    event.stopPropagation()
+    event.preventDefault()
+    const start = outputPortPoint(key, branch)
+    if (!start) return
+    const point =
+      'clientX' in event ? toWorld(event.clientX, event.clientY) : outputPortPoint(key, branch)!
+    const rect = canvasRef.current?.getBoundingClientRect()
+    const currentView = viewRef.current
+    updateConnection({
+      from: key,
+      branch,
+      start,
+      pointerStart:
+        'clientX' in event
+          ? { x: event.clientX, y: event.clientY }
+          : {
+              x: (rect?.left || 0) + currentView.x + start.x * currentView.zoom,
+              y: (rect?.top || 0) + currentView.y + start.y * currentView.zoom,
+            },
+      current: point,
+      target: null,
+      valid: false,
+      dragging: false,
+    })
+    setHint('拖到目标节点，或点击目标节点完成连线')
+    if ('pointerId' in event) {
+      try {
+        ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  const onNodeDown = (event: React.PointerEvent, stage: WorkflowStage) => {
+    if (event.button !== 0 || connectionRef.current) return
+    event.stopPropagation()
+    suppressNodeClickRef.current = false
+    const position = positions.get(stage.key)
+    if (!position) return
+    const point = toWorld(event.clientX, event.clientY)
+    dragRef.current = {
+      key: stage.key,
+      dx: point.x - position.x,
+      dy: point.y - position.y,
+      moved: false,
+    }
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  }
+
+  const onNodeMove = (event: React.PointerEvent) => {
+    const drag = dragRef.current
+    if (!drag) return
+    event.stopPropagation()
+    const point = toWorld(event.clientX, event.clientY)
+    const x = Math.round((point.x - drag.dx) / 8) * 8
+    const y = Math.round((point.y - drag.dy) / 8) * 8
+    const current = positions.get(drag.key)
+    if (!current || (current.x === x && current.y === y)) return
+    drag.moved = true
+    userMovedRef.current = true
+    onChange(
+      stagesRef.current.map((stage) => (stage.key === drag.key ? { ...stage, x, y } : stage)),
+    )
+  }
+
+  const onNodeUp = (event: React.PointerEvent) => {
+    event.stopPropagation()
+    if (dragRef.current?.moved) suppressNodeClickRef.current = true
+    dragRef.current = null
+    try {
+      ;(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const onNodeClick = (stage: WorkflowStage) => {
     if (suppressNodeClickRef.current) {
       suppressNodeClickRef.current = false
       return
     }
-    if (selectedPort) {
-      if (selectedPort.key === s.key) return
-      onChange(
-        stages.map((x) =>
-          x.key === selectedPort.key
-            ? { ...x, cases: { ...(x.cases || {}), [selectedPort.branch]: s.key } }
-            : x,
-        ),
-      )
-      setSelectedPort(null)
-      setHint('')
+    const current = connectionRef.current
+    if (current) {
+      if (current.from === stage.key) {
+        updateConnection(null)
+        setHint('')
+        return
+      }
+      const valid = !reaches(stagesRef.current, current.from, stage.key)
+      if (valid && applyConnection({ ...current, target: stage.key, valid, dragging: true })) {
+        updateConnection(null)
+        setHint('')
+      } else {
+        setHint('不能这样连：会形成循环依赖')
+      }
       return
     }
-    if (!connectMode) {
-      onSelect(s.key)
-      return
-    }
-    if (!connectFrom) {
-      setConnectFrom(s.key)
-      setHint('再点一个节点作为下游（依赖方向：先 → 后）')
-      return
-    }
-    if (connectFrom === s.key) {
-      setConnectFrom(null)
-      setHint('')
-      return
-    }
-    if (reaches(stages, connectFrom, s.key)) {
-      setHint('不能这样连：会形成循环依赖')
-      return
-    }
-    if (!s.dependsOn.includes(connectFrom)) {
-      onChange(
-        stages.map((x) =>
-          x.key === s.key ? { ...x, dependsOn: [...x.dependsOn, connectFrom] } : x,
-        ),
-      )
-    }
-    setConnectFrom(null)
-    setHint('')
+    onSelect(stage.key)
   }
 
-  const onCanvasDown = (e: React.PointerEvent) => {
-    if (connectMode || e.button !== 0) return
-    panRef.current = { sx: e.clientX, sy: e.clientY, ox: view.x, oy: view.y, moved: false }
-    ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  }
-
-  const onCanvasMove = (e: React.PointerEvent) => {
-    if (connectFrom) {
-      setCursor(toWorld(e.clientX, e.clientY))
-      return
+  const onCanvasDown = (event: React.PointerEvent) => {
+    if (event.button !== 0 || connectionRef.current) return
+    const current = viewRef.current
+    panRef.current = {
+      sx: event.clientX,
+      sy: event.clientY,
+      ox: current.x,
+      oy: current.y,
+      moved: false,
     }
-    const p = panRef.current
-    if (!p) return
-    const dx = e.clientX - p.sx
-    const dy = e.clientY - p.sy
-    if (Math.abs(dx) + Math.abs(dy) > 3) p.moved = true
-    setView((v) => ({ ...v, x: p.ox + dx, y: p.oy + dy }))
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
 
-  const onCanvasUp = (e: React.PointerEvent) => {
+  const onCanvasMove = (event: React.PointerEvent) => {
+    const pan = panRef.current
+    if (!pan) return
+    const dx = event.clientX - pan.sx
+    const dy = event.clientY - pan.sy
+    if (Math.abs(dx) + Math.abs(dy) > 3) pan.moved = true
+    userMovedRef.current = true
+    updateView({ ...viewRef.current, x: pan.ox + dx, y: pan.oy + dy })
+  }
+
+  const onCanvasUp = (event: React.PointerEvent) => {
     if (panRef.current?.moved) suppressCanvasClickRef.current = true
     panRef.current = null
     try {
-      ;(e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId)
+      ;(event.currentTarget as HTMLElement).releasePointerCapture(event.pointerId)
     } catch {
       /* ignore */
     }
@@ -245,97 +473,66 @@ export default function WorkflowCanvasEditor({
       suppressCanvasClickRef.current = false
       return
     }
-    if (!connectMode) onSelect(null)
-  }
-
-  const addNode = () => {
-    const key = nextKey(stages)
-    const rect = canvasRef.current?.getBoundingClientRect()
-    const cx = rect ? (rect.width / 2 - view.x) / view.zoom : 360
-    const cy = rect ? (rect.height / 2 - view.y) / view.zoom : 220
-    onChange([
-      ...stages,
-      {
-        key,
-        name: `节点 ${stages.length + 1}`,
-        agentId: agents[0]?.id || '',
-        dependsOn: selected ? [selected] : [],
-        maxRetries: 2,
-        x: Math.round(cx / 8) * 8 - NODE_W / 2,
-        y: Math.round(cy / 8) * 8 - NODE_H / 2,
-      },
-    ])
-    onSelect(key)
+    if (connectionRef.current) {
+      updateConnection(null)
+      setHint('')
+      return
+    }
+    onSelect(null)
   }
 
   const edges: { from: string; to: string; branch?: 'true' | 'false' }[] = []
-  for (const s of stages) {
-    for (const d of s.dependsOn) if (positions.has(d)) edges.push({ from: d, to: s.key })
-    if (s.kind === 'condition') {
+  for (const stage of stages) {
+    for (const dependency of stage.dependsOn) {
+      if (positions.has(dependency)) edges.push({ from: dependency, to: stage.key })
+    }
+    if (stage.kind === 'condition') {
       for (const branch of ['true', 'false'] as const) {
-        const target = s.cases?.[branch]
-        if (target && positions.has(target)) edges.push({ from: s.key, to: target, branch })
+        const target = stage.cases?.[branch]
+        if (target && positions.has(target)) edges.push({ from: stage.key, to: target, branch })
       }
     }
   }
 
+  const removeEdge = (edge: { from: string; to: string; branch?: 'true' | 'false' }) => {
+    onChange(
+      stages.map((stage) => {
+        if (edge.branch) {
+          if (stage.key !== edge.from) return stage
+          const cases = { ...(stage.cases || {}) }
+          delete cases[edge.branch]
+          return { ...stage, cases }
+        }
+        if (stage.key !== edge.to) return stage
+        return {
+          ...stage,
+          dependsOn: stage.dependsOn.filter((dependency) => dependency !== edge.from),
+        }
+      }),
+    )
+  }
+
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 460 }}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 420 }}>
       <Box
         sx={{
           display: 'flex',
           alignItems: 'center',
           gap: 1,
-          px: 2,
+          px: 1.5,
           py: 1,
           borderBottom: '1px solid',
           borderColor: 'divider',
           bgcolor: 'background.paper',
           flexWrap: 'wrap',
+          flexShrink: 0,
         }}
       >
-        <Button size="small" startIcon={<AddIcon />} onClick={addNode}>
-          添加智能体节点
+        <Button size="small" startIcon={<PsychologyIcon />} onClick={() => onAddNode('agent')}>
+          智能体节点
         </Button>
-        <Button
-          size="small"
-          startIcon={<CallSplitIcon />}
-          onClick={() => {
-            const key = nextKey(stages)
-            const rect = canvasRef.current?.getBoundingClientRect()
-            const cx = rect ? (rect.width / 2 - view.x) / view.zoom : 360
-            const cy = rect ? (rect.height / 2 - view.y) / view.zoom : 220
-            onChange([
-              ...stages,
-              {
-                key,
-                name: `逻辑判断 ${stages.length + 1}`,
-                kind: 'condition',
-                agentId: '',
-                dependsOn: selected ? [selected] : [],
-                condition: { left: '', op: 'eq' },
-                cases: {},
-                x: Math.round(cx / 8) * 8 - NODE_W / 2,
-                y: Math.round(cy / 8) * 8 - NODE_H / 2,
-              },
-            ])
-            onSelect(key)
-          }}
-        >
-          添加逻辑节点
-        </Button>
-        <Button
-          size="small"
-          variant={connectMode || !!selectedPort ? 'contained' : 'outlined'}
-          color={connectMode || !!selectedPort ? 'primary' : 'inherit'}
-          startIcon={<LinkIcon />}
-          onClick={() => {
-            setConnectMode((v) => !v)
-            setConnectFrom(null)
-            setHint('')
-          }}
-        >
-          {connectMode ? '退出连线' : '连线'}
+        <Button size="small" startIcon={<CallSplitIcon />} onClick={() => onAddNode('condition')}>
+          逻辑节点
         </Button>
         <Button
           size="small"
@@ -349,18 +546,18 @@ export default function WorkflowCanvasEditor({
           自动布局
         </Button>
         <Box sx={{ flexGrow: 1 }} />
-        <Typography variant="caption" color="text.secondary">
-          {hint ||
-            (selectedPort
-              ? `点击目标节点，连接 ${selectedPort.branch.toUpperCase()} 分支`
-              : connectMode
-                ? '点击起点节点，再点击下游节点'
-                : '无限画布 · 拖动节点 / 平移空白 / 滚轮缩放')}
+        <Typography
+          variant="caption"
+          color={hint.includes('不能') ? 'error' : 'text.secondary'}
+          sx={{ maxWidth: { xs: '100%', lg: 420 }, textAlign: { xs: 'left', lg: 'right' } }}
+        >
+          {hint || '拖动节点摆放 · 拖动画布平移 · 滚轮缩放 · 从输出端口连接到下游'}
         </Typography>
       </Box>
 
       <Box
         ref={canvasRef}
+        data-workflow-canvas
         onPointerDown={onCanvasDown}
         onPointerMove={onCanvasMove}
         onPointerUp={onCanvasUp}
@@ -368,15 +565,16 @@ export default function WorkflowCanvasEditor({
         sx={{
           position: 'relative',
           flexGrow: 1,
+          minHeight: 0,
           overflow: 'hidden',
           touchAction: 'none',
-          backgroundImage: (theme) =>
-            `radial-gradient(circle, ${theme.palette.divider} 1px, transparent 1px)`,
+          backgroundImage: (currentTheme) =>
+            `radial-gradient(circle, ${currentTheme.palette.divider} 1px, transparent 1px)`,
           backgroundSize: `${18 * view.zoom}px ${18 * view.zoom}px`,
           backgroundPosition: `${view.x}px ${view.y}px`,
           bgcolor: 'background.default',
-          cursor: connectMode ? 'crosshair' : 'grab',
-          '&:active': { cursor: connectMode ? 'crosshair' : 'grabbing' },
+          cursor: connection ? 'crosshair' : 'grab',
+          '&:active': { cursor: connection ? 'crosshair' : 'grabbing' },
         }}
       >
         <Box
@@ -384,16 +582,23 @@ export default function WorkflowCanvasEditor({
             position: 'absolute',
             left: 0,
             top: 0,
-            width: worldW,
-            height: worldH,
+            width: world.width,
+            height: world.height,
             transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`,
             transformOrigin: '0 0',
           }}
         >
           <svg
-            width={worldW}
-            height={worldH}
-            style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+            width={world.width}
+            height={world.height}
+            viewBox={`${world.minX} ${world.minY} ${world.width} ${world.height}`}
+            style={{
+              position: 'absolute',
+              left: world.minX,
+              top: world.minY,
+              overflow: 'visible',
+              pointerEvents: 'none',
+            }}
           >
             <defs>
               <marker
@@ -405,26 +610,27 @@ export default function WorkflowCanvasEditor({
                 markerHeight="7"
                 orient="auto-start-reverse"
               >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill={edgeColor} />
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke" />
               </marker>
             </defs>
-            {edges.map((e, i) => {
-              const a = positions.get(e.from)!
-              const b = positions.get(e.to)!
-              const x1 = a.x + NODE_W
-              const y1 = a.y + NODE_H / 2
-              const x2 = b.x
-              const y2 = b.y + NODE_H / 2
-              const mid = Math.max(40, Math.abs(x2 - x1) / 2)
-              const d = `M ${x1} ${y1} C ${x1 + mid} ${y1}, ${x2 - mid} ${y2}, ${x2} ${y2}`
+            {edges.map((edge) => {
+              const from = positions.get(edge.from)!
+              const to = positions.get(edge.to)!
+              const { d, labelX, labelY } = portEdgeGeometry(
+                from,
+                to,
+                NODE_W,
+                NODE_H,
+                branchOffset(edge.branch),
+              )
               const color =
-                e.branch === 'true'
+                edge.branch === 'true'
                   ? theme.palette.success.main
-                  : e.branch === 'false'
+                  : edge.branch === 'false'
                     ? theme.palette.error.main
-                    : edgeColor
+                    : theme.palette.text.secondary
               return (
-                <g key={i}>
+                <g key={`${edge.from}:${edge.to}:${edge.branch || 'default'}`}>
                   <path
                     d={d}
                     stroke={color}
@@ -432,37 +638,29 @@ export default function WorkflowCanvasEditor({
                     fill="none"
                     markerEnd="url(#wf-edit-arrow)"
                     vectorEffect="non-scaling-stroke"
+                    style={{ pointerEvents: 'none' }}
                   />
                   <path
                     d={d}
+                    data-edge={`${edge.from}:${edge.to}:${edge.branch || 'default'}`}
                     stroke="transparent"
                     strokeWidth={16}
                     fill="none"
                     vectorEffect="non-scaling-stroke"
                     style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
-                    onClick={(ev) => {
-                      ev.stopPropagation()
-                      onChange(
-                        stages.map((x) => {
-                          if (e.branch) {
-                            if (x.key !== e.from) return x
-                            const cases = { ...(x.cases || {}) }
-                            delete cases[e.branch]
-                            return { ...x, cases }
-                          }
-                          if (x.key !== e.to) return x
-                          return { ...x, dependsOn: x.dependsOn.filter((dep) => dep !== e.from) }
-                        }),
-                      )
+                    onPointerDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      removeEdge(edge)
                     }}
                   >
                     <title>
-                      点击删除{e.branch ? ` ${e.branch.toUpperCase()} 分支` : '依赖'} {e.from} →{' '}
-                      {e.to}
+                      点击删除{edge.branch ? ` ${edge.branch.toUpperCase()} 分支` : '依赖'}{' '}
+                      {edge.from} → {edge.to}
                     </title>
                   </path>
-                  {e.branch && (
-                    <g transform={`translate(${(x1 + x2) / 2}, ${(y1 + y2) / 2})`}>
+                  {edge.branch && (
+                    <g transform={`translate(${labelX}, ${labelY})`}>
                       <rect x={-14} y={-9} width={28} height={18} rx={9} fill={color} />
                       <text
                         x={0}
@@ -472,179 +670,338 @@ export default function WorkflowCanvasEditor({
                         fontWeight={700}
                         fill="#fff"
                       >
-                        {e.branch.toUpperCase()}
+                        {edge.branch.toUpperCase()}
                       </text>
                     </g>
                   )}
                 </g>
               )
             })}
-            {connectFrom &&
-              cursor &&
+            {connection &&
               (() => {
-                const a = positions.get(connectFrom)
-                if (!a) return null
+                const source = positions.get(connection.from)
+                if (!source) return null
+                const target = connection.target ? positions.get(connection.target) : null
+                const preview = target
+                  ? portEdgeGeometry(
+                      source,
+                      target,
+                      NODE_W,
+                      NODE_H,
+                      branchOffset(connection.branch),
+                    )
+                  : {
+                      d: previewPath(connection.start, connection.current),
+                    }
+                const color = connection.target
+                  ? connection.valid
+                    ? theme.palette.success.main
+                    : theme.palette.error.main
+                  : theme.palette.primary.main
                 return (
-                  <line
-                    x1={a.x + NODE_W}
-                    y1={a.y + NODE_H / 2}
-                    x2={cursor.x}
-                    y2={cursor.y}
-                    stroke={theme.palette.primary.main}
-                    strokeWidth={1.5}
-                    strokeDasharray="5 4"
-                    vectorEffect="non-scaling-stroke"
-                  />
+                  <>
+                    <path
+                      d={preview.d}
+                      stroke={color}
+                      strokeWidth={2}
+                      fill="none"
+                      strokeDasharray={target ? undefined : '6 4'}
+                      markerEnd="url(#wf-edit-arrow)"
+                      vectorEffect="non-scaling-stroke"
+                      opacity={0.9}
+                    />
+                    {!target && (
+                      <circle
+                        cx={connection.current.x}
+                        cy={connection.current.y}
+                        r={4}
+                        fill={color}
+                        stroke={theme.palette.background.paper}
+                        strokeWidth={2}
+                      />
+                    )}
+                  </>
                 )
               })()}
           </svg>
 
-          {stages.map((s, i) => {
-            const p = stagePos(s, i)
-            const agentName = agents.find((a) => a.id === s.agentId)?.name || '未绑定'
-            const projectName = projects.find((pp) => pp.id === s.projectId)?.name || '主项目'
-            const isSelected = selected === s.key
-            const isSource = connectFrom === s.key
+          {stages.map((stage, index) => {
+            const position = stagePos(stage, index)
+            const agentName = agents.find((agent) => agent.id === stage.agentId)?.name || '未绑定'
+            const projectName =
+              projects.find((project) => project.id === stage.projectId)?.name || '继承主项目'
+            const isSelected = selected === stage.key
+            const isSource = connection?.from === stage.key
+            const isTarget = connection?.target === stage.key
+            const targetValid = isTarget && connection?.valid
+            const hasIncoming =
+              stage.dependsOn.length > 0 ||
+              stages.some(
+                (source) =>
+                  source.kind === 'condition' &&
+                  Object.values(source.cases || {}).includes(stage.key),
+              )
+            const condition = stage.kind === 'condition'
             return (
               <Paper
-                key={s.key}
+                key={stage.key}
                 elevation={0}
-                data-node={s.key}
-                onPointerDown={(e) => onNodeDown(e, s)}
+                data-node={stage.key}
+                role="button"
+                tabIndex={0}
+                onPointerDown={(event) => onNodeDown(event, stage)}
                 onPointerMove={onNodeMove}
                 onPointerUp={onNodeUp}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  onNodeClick(s)
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onNodeClick(stage)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    onNodeClick(stage)
+                  }
                 }}
                 sx={{
                   position: 'absolute',
-                  left: p.x,
-                  top: p.y,
+                  left: position.x,
+                  top: position.y,
                   width: NODE_W,
                   height: NODE_H,
                   p: 1.5,
+                  pr: 2.5,
                   borderRadius: 1,
                   userSelect: 'none',
                   touchAction: 'none',
-                  cursor: connectMode ? 'crosshair' : 'grab',
+                  cursor: connection ? 'crosshair' : 'grab',
                   border: '2px solid',
-                  borderColor:
-                    isSource || selectedPort?.key === s.key
+                  borderColor: isTarget
+                    ? targetValid
+                      ? 'success.main'
+                      : 'error.main'
+                    : isSource
                       ? 'warning.main'
                       : isSelected
                         ? 'primary.main'
-                        : s.kind === 'condition'
+                        : condition
                           ? 'secondary.main'
                           : 'divider',
-                  boxShadow: isSelected ? '0 4px 14px rgba(10,11,8,0.14)' : 'none',
-                  bgcolor: s.kind === 'condition' ? 'background.default' : 'background.paper',
-                  '&:active': { cursor: connectMode ? 'crosshair' : 'grabbing' },
+                  boxShadow: isTarget
+                    ? `0 0 0 5px ${alpha(
+                        targetValid ? theme.palette.success.main : theme.palette.error.main,
+                        0.16,
+                      )}`
+                    : isSelected
+                      ? '0 5px 18px rgba(10,11,8,0.16)'
+                      : 'none',
+                  bgcolor: isTarget
+                    ? alpha(
+                        targetValid ? theme.palette.success.main : theme.palette.error.main,
+                        0.06,
+                      )
+                    : condition
+                      ? 'background.default'
+                      : 'background.paper',
+                  '&:hover': { borderColor: isSelected ? 'primary.main' : 'text.secondary' },
+                  '&:focus-visible': {
+                    outline: '2px solid',
+                    outlineColor: 'primary.main',
+                    outlineOffset: 3,
+                  },
+                  '&:active': { cursor: connection ? 'crosshair' : 'grabbing' },
                 }}
               >
-                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
-                  <Typography variant="body2" fontWeight={700} noWrap sx={{ flexGrow: 1 }}>
-                    {s.name || s.key}
-                  </Typography>
-                  {isSource && (
-                    <Chip
-                      size="small"
-                      label="起点"
-                      color="warning"
-                      sx={{ height: 18, fontSize: 10 }}
-                    />
+                {(['left', 'top', 'bottom'] as const).map((side) => (
+                  <Box
+                    key={side}
+                    data-input-port={`${stage.key}:${side}`}
+                    aria-hidden
+                    sx={{
+                      position: 'absolute',
+                      width: side === 'left' ? 14 : 12,
+                      height: side === 'left' ? 14 : 12,
+                      borderRadius: '50%',
+                      bgcolor: isTarget
+                        ? targetValid
+                          ? 'success.main'
+                          : 'error.main'
+                        : 'background.paper',
+                      border: '2px solid',
+                      borderColor: isTarget
+                        ? targetValid
+                          ? 'success.main'
+                          : 'error.main'
+                        : connection
+                          ? 'primary.main'
+                          : 'text.secondary',
+                      zIndex: 4,
+                      pointerEvents: 'none',
+                      opacity: connection ? 1 : side === 'left' ? 0.7 : 0.45,
+                      ...(side === 'left'
+                        ? { left: -7, top: '50%', transform: 'translateY(-50%)' }
+                        : side === 'top'
+                          ? { top: -7, left: '50%', transform: 'translateX(-50%)' }
+                          : { bottom: -7, left: '50%', transform: 'translateX(-50%)' }),
+                    }}
+                  />
+                ))}
+                <Stack direction="row" spacing={0.75} alignItems="center">
+                  {condition ? (
+                    <CallSplitIcon sx={{ fontSize: 15, color: 'secondary.main' }} />
+                  ) : (
+                    <PsychologyIcon sx={{ fontSize: 15, color: 'primary.main' }} />
                   )}
-                </Box>
+                  <Typography variant="body2" fontWeight={700} noWrap sx={{ flexGrow: 1 }}>
+                    {stage.name || stage.key}
+                  </Typography>
+                </Stack>
                 <Typography
                   variant="caption"
                   color="text.secondary"
                   display="block"
                   noWrap
-                  sx={{ fontFamily: MONO_FONT }}
+                  sx={{ mt: 0.35, fontFamily: MONO_FONT }}
                 >
-                  {s.key}
+                  {stage.key}
                 </Typography>
-                <Stack direction="row" spacing={0.5} sx={{ mt: 1, flexWrap: 'wrap', gap: 0.5 }}>
-                  {s.kind === 'condition' ? (
-                    <>
-                      <Chip
-                        size="small"
-                        label="逻辑判断"
-                        color="secondary"
-                        sx={{ height: 20, fontSize: 10 }}
-                      />
-                      <Chip
-                        size="small"
-                        label={conditionSummary(s)}
-                        color="warning"
-                        variant="outlined"
-                        sx={{ height: 20, fontSize: 10 }}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <Chip
-                        size="small"
-                        label={agentName}
-                        variant="outlined"
-                        sx={{ height: 20, fontSize: 10 }}
-                      />
-                      <Chip
-                        size="small"
-                        label={projectName}
-                        variant="outlined"
-                        sx={{ height: 20, fontSize: 10 }}
-                      />
-                    </>
-                  )}
-                  {s.dependsOn.length === 0 && (
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  display="block"
+                  noWrap
+                  sx={{ mt: 0.75 }}
+                >
+                  {condition ? conditionSummary(stage) : `${agentName} · ${projectName}`}
+                </Typography>
+                <Stack direction="row" spacing={0.75} alignItems="center" sx={{ mt: 0.75 }}>
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    label={hasIncoming ? `${stage.dependsOn.length} 个上游` : '入口节点'}
+                    sx={{ height: 20, fontSize: 10 }}
+                  />
+                  {stage.maxRetries != null && stage.maxRetries !== 2 && (
                     <Chip
                       size="small"
-                      label="入口"
-                      color="primary"
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                  )}
-                  {s.when && (
-                    <Chip
-                      size="small"
-                      label={s.when}
-                      color="warning"
                       variant="outlined"
-                      sx={{ height: 20, fontSize: 10 }}
-                    />
-                  )}
-                  {s.maxRetries !== undefined && s.maxRetries !== 2 && (
-                    <Chip
-                      size="small"
-                      label={`重试 ${s.maxRetries}`}
-                      variant="outlined"
+                      label={`重试 ${stage.maxRetries}`}
                       sx={{ height: 20, fontSize: 10 }}
                     />
                   )}
                 </Stack>
-                {s.kind === 'condition' && (
-                  <Stack direction="row" spacing={0.5} sx={{ mt: 0.75 }}>
-                    {(['true', 'false'] as const).map((branch) => (
-                      <Chip
-                        key={branch}
-                        size="small"
-                        color={branch === 'true' ? 'success' : 'error'}
-                        variant={
-                          selectedPort?.key === s.key && selectedPort.branch === branch
-                            ? 'filled'
-                            : 'outlined'
+
+                <Tooltip title={condition ? '添加下游节点' : '在节点后添加节点'} arrow>
+                  <Box
+                    role="button"
+                    tabIndex={0}
+                    aria-label={condition ? '添加逻辑分支下游' : '添加下游节点'}
+                    onPointerDown={(event) => {
+                      event.stopPropagation()
+                      event.preventDefault()
+                      setAddMenu({ key: stage.key, anchorEl: event.currentTarget })
+                    }}
+                    onClick={(event) => event.stopPropagation()}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setAddMenu({ key: stage.key, anchorEl: event.currentTarget })
+                      }
+                    }}
+                    sx={{
+                      position: 'absolute',
+                      right: -10,
+                      top: -10,
+                      width: 22,
+                      height: 22,
+                      borderRadius: '50%',
+                      bgcolor: 'background.paper',
+                      border: '1px solid',
+                      borderColor: 'divider',
+                      color: 'text.secondary',
+                      display: 'grid',
+                      placeItems: 'center',
+                      zIndex: 7,
+                      cursor: 'pointer',
+                      boxShadow: '0 2px 6px rgba(10,11,8,0.12)',
+                      '&:hover': { borderColor: 'primary.main', color: 'primary.main' },
+                    }}
+                  >
+                    <AddIcon sx={{ fontSize: 13 }} />
+                  </Box>
+                </Tooltip>
+
+                {(condition ? (['true', 'false'] as const) : [undefined]).map((branch) => {
+                  const color =
+                    branch === 'true'
+                      ? 'success.main'
+                      : branch === 'false'
+                        ? 'error.main'
+                        : 'primary.main'
+                  return (
+                    <Tooltip
+                      key={branch || 'default'}
+                      title={
+                        branch
+                          ? `从 ${stage.name || stage.key} 拖出 ${branch.toUpperCase()} 分支`
+                          : `从 ${stage.name || stage.key} 拖出依赖`
+                      }
+                      arrow
+                    >
+                      <Box
+                        role="button"
+                        tabIndex={0}
+                        aria-label={
+                          branch
+                            ? `从 ${stage.name || stage.key} 拖出 ${branch.toUpperCase()} 分支`
+                            : `从 ${stage.name || stage.key} 拖出依赖`
                         }
-                        label={`${branch.toUpperCase()} → ${s.cases?.[branch] || '未连接'}`}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          setSelectedPort({ key: s.key, branch })
-                          setHint(`点击目标节点，连接 ${branch.toUpperCase()} 分支`)
+                        data-output-port={`${stage.key}:${branch || 'default'}`}
+                        onPointerDown={(event) => startConnection(event, stage.key, branch)}
+                        onPointerMove={moveConnection}
+                        onPointerUp={endConnection}
+                        onPointerCancel={cancelConnection}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            startConnection(event, stage.key, branch)
+                          }
                         }}
-                      />
-                    ))}
-                  </Stack>
-                )}
+                        onClick={(event) => event.stopPropagation()}
+                        sx={{
+                          position: 'absolute',
+                          right: branch ? -10 : -8,
+                          top: `calc(50% + ${branchOffset(branch)}px)`,
+                          width: branch ? 20 : 16,
+                          height: branch ? 20 : 16,
+                          borderRadius: '50%',
+                          bgcolor: color,
+                          border: '2px solid',
+                          borderColor: 'background.paper',
+                          transform: 'translateY(-50%)',
+                          zIndex: 6,
+                          cursor: 'crosshair',
+                          display: 'grid',
+                          placeItems: 'center',
+                          boxShadow: '0 1px 5px rgba(0,0,0,.2)',
+                          transition: 'transform .12s ease',
+                          '&:hover': { transform: 'translateY(-50%) scale(1.15)' },
+                        }}
+                      >
+                        {branch && (
+                          <Typography
+                            sx={{
+                              fontSize: 8.5,
+                              fontWeight: 800,
+                              lineHeight: 1,
+                              color: '#fff',
+                            }}
+                          >
+                            {branch === 'true' ? 'T' : 'F'}
+                          </Typography>
+                        )}
+                      </Box>
+                    </Tooltip>
+                  )
+                })}
               </Paper>
             )
           })}
@@ -660,13 +1017,36 @@ export default function WorkflowCanvasEditor({
               pointerEvents: 'none',
             }}
           >
-            <Typography color="text.secondary">点击「添加节点」开始绘制工作流</Typography>
+            <Paper variant="outlined" sx={{ p: 4, textAlign: 'center', pointerEvents: 'auto' }}>
+              <Typography variant="subtitle1" fontWeight={700}>
+                从第一个节点开始
+              </Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>
+                添加智能体执行节点，再用逻辑节点拆分条件分支。
+              </Typography>
+              <Stack direction="row" spacing={1} justifyContent="center">
+                <Button
+                  variant="contained"
+                  startIcon={<PsychologyIcon />}
+                  onClick={() => onAddNode('agent')}
+                >
+                  智能体节点
+                </Button>
+                <Button
+                  variant="outlined"
+                  startIcon={<CallSplitIcon />}
+                  onClick={() => onAddNode('condition')}
+                >
+                  逻辑节点
+                </Button>
+              </Stack>
+            </Paper>
           </Box>
         )}
 
         <Box
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
           sx={{
             position: 'absolute',
             right: 12,
@@ -674,13 +1054,13 @@ export default function WorkflowCanvasEditor({
             display: 'flex',
             alignItems: 'center',
             gap: 0.25,
-            bgcolor: 'rgba(255,255,255,0.94)',
+            bgcolor: 'background.paper',
             border: '1px solid',
             borderColor: 'divider',
             borderRadius: 1,
             px: 0.5,
             py: 0.25,
-            boxShadow: '0 2px 8px rgba(10,11,8,0.08)',
+            boxShadow: '0 3px 12px rgba(10,11,8,0.12)',
           }}
         >
           <Tooltip title="缩小">
@@ -690,7 +1070,7 @@ export default function WorkflowCanvasEditor({
           </Tooltip>
           <Typography
             variant="caption"
-            sx={{ minWidth: 38, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}
+            sx={{ minWidth: 40, textAlign: 'center', fontVariantNumeric: 'tabular-nums' }}
           >
             {Math.round(view.zoom * 100)}%
           </Typography>
@@ -706,23 +1086,71 @@ export default function WorkflowCanvasEditor({
           </Tooltip>
         </Box>
       </Box>
+
+      <Menu
+        anchorEl={addMenu?.anchorEl}
+        open={!!addMenu}
+        onClose={() => setAddMenu(null)}
+        anchorOrigin={{ vertical: 'center', horizontal: 'left' }}
+        transformOrigin={{ vertical: 'center', horizontal: 'right' }}
+      >
+        <MenuItem
+          onClick={() => {
+            if (addMenu) onAddNode('agent', addMenu.key)
+            setAddMenu(null)
+          }}
+          sx={{ gap: 1.25 }}
+        >
+          <PsychologyIcon fontSize="small" color="primary" />
+          添加智能体节点
+        </MenuItem>
+        {stages.find((stage) => stage.key === addMenu?.key)?.kind === 'condition' && (
+          <Fragment>
+            <MenuItem
+              onClick={() => {
+                if (addMenu) onAddNode('agent', addMenu.key, 'true')
+                setAddMenu(null)
+              }}
+              sx={{ gap: 1.25 }}
+            >
+              <AddIcon fontSize="small" color="success" />
+              添加 TRUE 分支节点
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                if (addMenu) onAddNode('agent', addMenu.key, 'false')
+                setAddMenu(null)
+              }}
+              sx={{ gap: 1.25 }}
+            >
+              <AddIcon fontSize="small" color="error" />
+              添加 FALSE 分支节点
+            </MenuItem>
+          </Fragment>
+        )}
+        <MenuItem
+          onClick={() => {
+            if (addMenu) onAddNode('condition', addMenu.key)
+            setAddMenu(null)
+          }}
+          sx={{ gap: 1.25 }}
+        >
+          <CallSplitIcon fontSize="small" color="secondary" />
+          添加逻辑节点
+        </MenuItem>
+      </Menu>
     </Box>
   )
 }
 
 function conditionSummary(stage: WorkflowStage): string {
-  const c = stage.condition
-  if (!c?.left) return '未配置'
+  const condition = stage.condition
+  if (!condition?.left) return '未配置判断条件'
   const op =
-    ({ eq: '=', neq: '≠', contains: '包含', exists: '存在' } as Record<string, string>)[c.op] ||
-    c.op
-  return c.op === 'exists' ? `${c.left} 存在` : `${c.left} ${op} ${c.right || ''}`
-}
-
-function nextKey(stages: WorkflowStage[]): string {
-  for (let i = 1; i < 999; i++) {
-    const key = `node-${i}`
-    if (!stages.some((s) => s.key === key)) return key
-  }
-  return `node-${Date.now()}`
+    ({ eq: '=', neq: '≠', contains: '包含', exists: '存在' } as Record<string, string>)[
+      condition.op
+    ] || condition.op
+  return condition.op === 'exists'
+    ? `${condition.left} 存在`
+    : `${condition.left} ${op} ${condition.right || ''}`
 }

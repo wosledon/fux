@@ -2783,6 +2783,16 @@ function WorkflowFlowPanel({
                 {levels.get(lv)!.map((s) => {
                   const st = statusOf(s.key)
                   const r = latest.get(s.key)
+                  const incoming = [
+                    ...s.dependsOn,
+                    ...stages
+                      .filter(
+                        (source) =>
+                          source.kind === 'condition' &&
+                          Object.values(source.cases || {}).includes(s.key),
+                      )
+                      .map((source) => source.key),
+                  ]
                   return (
                     <Paper
                       key={s.key}
@@ -2819,7 +2829,7 @@ function WorkflowFlowPanel({
                         </Typography>
                       )}
                       <Typography variant="caption" color="text.secondary" display="block">
-                        {s.dependsOn.length ? `依赖：${s.dependsOn.join(', ')}` : '入口节点'}
+                        {incoming.length ? `依赖：${incoming.join(', ')}` : '入口节点'}
                         {s.when ? ` · 跳过条件：${s.when}` : ''}
                         {s.kind !== 'condition' ? ` · 重试上限 ${s.maxRetries ?? 2}` : ''}
                       </Typography>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -8,18 +8,33 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
   Divider,
+  Drawer,
   FormControlLabel,
   IconButton,
+  List,
+  ListItemButton,
+  ListItemText,
   MenuItem,
   Stack,
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
 } from '@mui/material'
+import { useTheme } from '@mui/material/styles'
 import ArrowBackIcon from '@mui/icons-material/ArrowBack'
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined'
 import AddIcon from '@mui/icons-material/Add'
+import AccountTreeIcon from '@mui/icons-material/AccountTree'
+import CallSplitIcon from '@mui/icons-material/CallSplit'
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
+import PsychologyIcon from '@mui/icons-material/Psychology'
+import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
 import {
   get,
   post,
@@ -28,13 +43,15 @@ import {
   type Workflow,
   type WorkflowStage,
   type WorkflowVariable,
+  type WorkflowStageKind,
   type Agent,
   type Project,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { useConfirm, useToast } from '../ui'
+import { MONO_FONT } from '../theme'
 import WorkflowCanvasEditor from './WorkflowCanvasEditor'
-import { normalizeStages, reaches } from './WorkflowCanvas'
+import { NODE_H, NODE_W, normalizeStages, reaches } from './WorkflowCanvas'
 
 const snap = (
   name: string,
@@ -52,6 +69,9 @@ export default function WorkflowEditorPage() {
   const qc = useQueryClient()
   const toast = useToast()
   const confirm = useConfirm()
+  const theme = useTheme()
+  const desktopNodes = useMediaQuery(theme.breakpoints.up('lg'))
+  const desktopInspector = useMediaQuery('(min-width:1280px)')
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -61,9 +81,16 @@ export default function WorkflowEditorPage() {
   const [initializedFor, setInitializedFor] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [nodesOpen, setNodesOpen] = useState(false)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const baselineRef = useRef('')
 
-  const { data: workflow, isLoading: wfLoading } = useQuery({
+  const {
+    data: workflow,
+    isLoading: wfLoading,
+    isError: wfError,
+  } = useQuery({
     queryKey: ['workflow', wfId],
     queryFn: () => get<Workflow>(`/workflows/${wfId}`),
     enabled: !!wfId,
@@ -111,75 +138,157 @@ export default function WorkflowEditorPage() {
     setInitializedFor(editorKey)
   }, [initializedFor, editorKey, isNew, workflow, agents, agentsFetched])
 
-  const sel = stages.find((s) => s.key === selected) || null
+  const sel = stages.find((stage) => stage.key === selected) || null
   const dirty =
     initializedFor === editorKey &&
     snap(name, description, variables, stages) !== baselineRef.current
 
-  const issues: string[] = []
-  const keyCount = new Map<string, number>()
-  for (const s of stages) keyCount.set(s.key, (keyCount.get(s.key) || 0) + 1)
-  for (const s of stages) {
-    if (!/^[a-z0-9-]{1,40}$/.test(s.key))
-      issues.push(`节点「${s.name || s.key}」的 key 不合法（小写字母/数字/连字符）`)
-    else if ((keyCount.get(s.key) || 0) > 1) issues.push(`key 重复：${s.key}`)
-    if (s.kind !== 'condition' && !s.agentId) issues.push(`节点「${s.name || s.key}」未绑定智能体`)
-    if (s.kind === 'condition' && !s.condition?.left.trim())
-      issues.push(`逻辑节点「${s.name || s.key}」未配置左侧变量`)
-    if (s.kind === 'condition' && s.condition?.op !== 'exists' && !s.condition?.right?.trim())
-      issues.push(`逻辑节点「${s.name || s.key}」未配置比较值`)
-    if (
-      s.maxRetries != null &&
-      (!Number.isInteger(s.maxRetries) || s.maxRetries < 0 || s.maxRetries > 5)
-    ) {
-      issues.push(`节点「${s.name || s.key}」重试次数必须在 0-5 之间`)
+  useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
     }
-  }
-  const variableKeys = new Set<string>()
-  for (const v of variables) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(v.key))
-      issues.push(`变量「${v.label || v.key}」的 key 不合法`)
-    else if (variableKeys.has(v.key)) issues.push(`变量 key 重复：${v.key}`)
-    else variableKeys.add(v.key)
-    if (!v.label.trim()) issues.push(`变量「${v.key}」缺少显示名称`)
-  }
-  if (stages.length === 0) issues.push('工作流至少需要一个节点')
+    window.addEventListener('beforeunload', onBeforeUnload)
+    return () => window.removeEventListener('beforeunload', onBeforeUnload)
+  }, [dirty])
+
+  const issues = useMemo(() => {
+    const next: string[] = []
+    const keyCount = new Map<string, number>()
+    for (const stage of stages) keyCount.set(stage.key, (keyCount.get(stage.key) || 0) + 1)
+    for (const stage of stages) {
+      if (!/^[a-z0-9-]{1,40}$/.test(stage.key))
+        next.push(`节点「${stage.name || stage.key}」的 key 不合法（小写字母/数字/连字符）`)
+      else if ((keyCount.get(stage.key) || 0) > 1) next.push(`key 重复：${stage.key}`)
+      if (stage.kind !== 'condition' && !stage.agentId)
+        next.push(`节点「${stage.name || stage.key}」未绑定智能体`)
+      if (stage.kind === 'condition' && !stage.condition?.left.trim())
+        next.push(`逻辑节点「${stage.name || stage.key}」未配置左侧变量`)
+      if (
+        stage.kind === 'condition' &&
+        stage.condition?.op !== 'exists' &&
+        !stage.condition?.right?.trim()
+      )
+        next.push(`逻辑节点「${stage.name || stage.key}」未配置比较值`)
+      if (
+        stage.maxRetries != null &&
+        (!Number.isInteger(stage.maxRetries) || stage.maxRetries < 0 || stage.maxRetries > 5)
+      ) {
+        next.push(`节点「${stage.name || stage.key}」重试次数必须在 0-5 之间`)
+      }
+      for (const dependency of stage.dependsOn) {
+        if (!stages.some((candidate) => candidate.key === dependency))
+          next.push(`节点「${stage.name || stage.key}」依赖了不存在的节点 ${dependency}`)
+      }
+      for (const target of Object.values(stage.cases || {})) {
+        if (!stages.some((candidate) => candidate.key === target))
+          next.push(`逻辑节点「${stage.name || stage.key}」连接了不存在的节点 ${target}`)
+        else if (reaches(stages, stage.key, target))
+          next.push(`逻辑节点「${stage.name || stage.key}」的分支形成了循环依赖`)
+      }
+    }
+    const variableKeys = new Set<string>()
+    for (const variable of variables) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(variable.key))
+        next.push(`变量「${variable.label || variable.key}」的 key 不合法`)
+      else if (variableKeys.has(variable.key)) next.push(`变量 key 重复：${variable.key}`)
+      else variableKeys.add(variable.key)
+      if (!variable.label.trim()) next.push(`变量「${variable.key}」缺少显示名称`)
+      if (
+        variable.default &&
+        variable.options?.length &&
+        !variable.options.includes(variable.default)
+      )
+        next.push(`变量「${variable.label || variable.key}」的默认值不在选项中`)
+    }
+    if (stages.length === 0) next.push('工作流至少需要一个节点')
+    return next
+  }, [stages, variables])
 
   const update = (key: string, patchStage: Partial<WorkflowStage>) => {
-    setStages((prev) => prev.map((s) => (s.key === key ? { ...s, ...patchStage } : s)))
-  }
-  const renameKey = (oldKey: string, newKey: string) => {
-    if (newKey !== oldKey && stages.some((s) => s.key === newKey)) return
-    setStages((prev) =>
-      prev.map((s) => ({
-        ...s,
-        key: s.key === oldKey ? newKey : s.key,
-        dependsOn: s.dependsOn.map((d) => (d === oldKey ? newKey : d)),
-        cases: s.cases
-          ? Object.fromEntries(
-              Object.entries(s.cases).map(([branch, target]) => [
-                branch,
-                target === oldKey ? newKey : target,
-              ]),
-            )
-          : undefined,
-      })),
+    setStages((current) =>
+      current.map((stage) => (stage.key === key ? { ...stage, ...patchStage } : stage)),
     )
-    setSelected(newKey)
+    if (patchStage.key) setSelected(patchStage.key)
   }
+
   const removeNode = (key: string) => {
-    setStages((prev) =>
-      prev
-        .filter((s) => s.key !== key)
-        .map((s) => ({
-          ...s,
-          dependsOn: s.dependsOn.filter((d) => d !== key),
-          cases: s.cases
-            ? Object.fromEntries(Object.entries(s.cases).filter(([, target]) => target !== key))
+    setStages((current) =>
+      current
+        .filter((stage) => stage.key !== key)
+        .map((stage) => ({
+          ...stage,
+          dependsOn: stage.dependsOn.filter((dependency) => dependency !== key),
+          cases: stage.cases
+            ? Object.fromEntries(Object.entries(stage.cases).filter(([, target]) => target !== key))
             : undefined,
         })),
     )
     setSelected(null)
+    setInspectorOpen(false)
+  }
+
+  const selectNode = (key: string | null) => {
+    setSelected(key)
+    if (key) {
+      setNodesOpen(false)
+      if (!desktopInspector) setInspectorOpen(true)
+    } else {
+      setInspectorOpen(false)
+    }
+  }
+
+  const addNode = (kind: WorkflowStageKind, sourceKey?: string, branch?: 'true' | 'false') => {
+    const key = nextNodeKey(stages)
+    const source = sourceKey ? stages.find((stage) => stage.key === sourceKey) : undefined
+    const sourcePos = source ? { x: source.x ?? 48, y: source.y ?? 48 } : { x: 48, y: 48 }
+    let position = source ? { x: sourcePos.x + NODE_W + 96, y: sourcePos.y } : { x: 48, y: 48 }
+    for (let attempt = 0; attempt <= stages.length; attempt++) {
+      const collision = stages.some((stage) => {
+        const current = { x: stage.x ?? 48, y: stage.y ?? 48 }
+        return (
+          position.x < current.x + NODE_W + 24 &&
+          position.x + NODE_W + 24 > current.x &&
+          position.y < current.y + NODE_H + 24 &&
+          position.y + NODE_H + 24 > current.y
+        )
+      })
+      if (!collision) break
+      position = { x: position.x, y: position.y + NODE_H + 32 }
+    }
+
+    const node: WorkflowStage =
+      kind === 'condition'
+        ? {
+            key,
+            name: `逻辑判断 ${stages.length + 1}`,
+            kind: 'condition',
+            agentId: '',
+            dependsOn: source && !branch ? [source.key] : [],
+            condition: { left: '', op: 'eq' },
+            cases: {},
+            ...position,
+          }
+        : {
+            key,
+            name: `节点 ${stages.length + 1}`,
+            agentId: agents[0]?.id || '',
+            dependsOn: source && !branch ? [source.key] : [],
+            maxRetries: 2,
+            ...position,
+          }
+
+    let next = [...stages, node]
+    if (source && branch) {
+      next = next.map((stage) =>
+        stage.key === source.key
+          ? { ...stage, cases: { ...(stage.cases || {}), [branch]: key } }
+          : stage,
+      )
+    }
+    setStages(next)
+    selectNode(key)
+    setNodesOpen(false)
   }
 
   const goBack = async () => {
@@ -204,6 +313,7 @@ export default function WorkflowEditorPage() {
       if (isNew) await post(`/workspaces/${wsId}/workflows`, body)
       else await patch(`/workflows/${wfId}`, body)
       await qc.invalidateQueries({ queryKey: ['workflows', wsId] })
+      if (wfId) await qc.invalidateQueries({ queryKey: ['workflow', wfId] })
       toast('工作流已保存', 'success')
       nav(`/ws/${wsId}/workflows`)
     } catch (e: any) {
@@ -234,6 +344,19 @@ export default function WorkflowEditorPage() {
     )
   }
 
+  if (!isNew && wfError) {
+    return (
+      <Box sx={{ p: 3.5 }}>
+        <Alert
+          severity="error"
+          action={<Button onClick={() => nav(`/ws/${wsId}/workflows`)}>返回工作流</Button>}
+        >
+          工作流加载失败，请返回后重试。
+        </Alert>
+      </Box>
+    )
+  }
+
   if (isNew && agentsFetched && agents.length === 0) {
     return (
       <Box sx={{ p: 3.5 }}>
@@ -247,26 +370,42 @@ export default function WorkflowEditorPage() {
     )
   }
 
-  const upstreamOptions = sel
-    ? stages.filter(
-        (x) =>
-          x.key !== sel.key && !sel.dependsOn.includes(x.key) && !reaches(stages, x.key, sel.key),
-      )
-    : []
+  const nodeList = (
+    <NodeList
+      stages={stages}
+      agents={agents}
+      projects={projects}
+      selected={selected}
+      onSelect={selectNode}
+      onAddNode={addNode}
+    />
+  )
+  const inspector = sel ? (
+    <NodeInspector
+      stage={sel}
+      stages={stages}
+      agents={agents}
+      projects={projects}
+      onChange={update}
+      onRemove={removeNode}
+    />
+  ) : (
+    <WorkflowOverview
+      name={name}
+      description={description}
+      variables={variables}
+      stages={stages}
+      onDescriptionChange={setDescription}
+      onOpenSettings={() => setSettingsOpen(true)}
+      onSelect={selectNode}
+    />
+  )
 
   return (
-    <Box
-      sx={{
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        bgcolor: 'background.default',
-        minHeight: 0,
-      }}
-    >
+    <Box sx={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
       <Box
         sx={{
-          px: { xs: 2, md: 2.5 },
+          px: { xs: 1.5, md: 2.5 },
           py: 1.25,
           bgcolor: 'background.paper',
           borderBottom: '1px solid',
@@ -283,36 +422,47 @@ export default function WorkflowEditorPage() {
             <ArrowBackIcon fontSize="small" />
           </IconButton>
         </Tooltip>
-        <Typography variant="subtitle1" fontWeight={700} sx={{ mr: 1 }}>
-          {isNew ? '新建工作流' : '编辑工作流'}
-        </Typography>
-        <TextField
-          size="small"
-          label="名称"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          required
-          sx={{ width: { xs: '100%', sm: 260 } }}
-        />
-        <TextField
-          size="small"
-          label="说明"
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          sx={{ flexGrow: 1, minWidth: { xs: '100%', sm: 240 } }}
-        />
+        <Box sx={{ minWidth: { xs: '100%', sm: 220 }, flexGrow: 1 }}>
+          <Typography variant="caption" color="text.secondary" display="block">
+            {isNew ? '新建工作流' : '编辑工作流'}
+          </Typography>
+          <TextField
+            size="small"
+            label="名称"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            required
+            variant="standard"
+            sx={{ width: '100%' }}
+          />
+        </Box>
         <Chip size="small" variant="outlined" label={`${stages.length} 节点`} />
         {variables.length > 0 && (
           <Chip size="small" variant="outlined" label={`${variables.length} 变量`} />
         )}
         {dirty && <Chip size="small" color="warning" label="未保存" />}
         <Button
+          size="small"
+          startIcon={<AccountTreeIcon />}
+          onClick={() => setNodesOpen(true)}
+          sx={{ display: { xs: 'inline-flex', lg: 'none' } }}
+        >
+          节点
+        </Button>
+        <Button
+          size="small"
+          startIcon={<SettingsOutlinedIcon />}
+          onClick={() => setSettingsOpen(true)}
+        >
+          流程设置
+        </Button>
+        <Button
           variant="contained"
           startIcon={<SaveOutlinedIcon />}
           onClick={() => void save()}
           disabled={busy || !name.trim() || issues.length > 0}
         >
-          保存
+          {busy ? '保存中…' : '保存'}
         </Button>
       </Box>
 
@@ -323,7 +473,8 @@ export default function WorkflowEditorPage() {
       )}
       {issues.length > 0 && (
         <Alert severity="warning" sx={{ borderRadius: 0 }}>
-          {issues.join('；')}
+          {issues.slice(0, 3).join('；')}
+          {issues.length > 3 ? `；另有 ${issues.length - 3} 项问题` : ''}
         </Alert>
       )}
 
@@ -332,10 +483,20 @@ export default function WorkflowEditorPage() {
           flexGrow: 1,
           minHeight: 0,
           display: 'grid',
-          gridTemplateColumns: { xs: '1fr', md: 'minmax(0,1fr) 360px' },
-          gridTemplateRows: { xs: 'minmax(420px, 1fr) auto', md: 'minmax(0, 1fr)' },
+          gridTemplateColumns: {
+            xs: 'minmax(0, 1fr)',
+            lg: '220px minmax(0, 1fr)',
+          },
+          '@media (min-width:1280px)': {
+            gridTemplateColumns: '240px minmax(0, 1fr) 340px',
+          },
         }}
       >
+        {desktopNodes && (
+          <Box sx={{ minHeight: 0, borderRight: '1px solid', borderColor: 'divider' }}>
+            {nodeList}
+          </Box>
+        )}
         <Box sx={{ minWidth: 0, minHeight: 0 }}>
           <WorkflowCanvasEditor
             key={editorKey}
@@ -344,314 +505,644 @@ export default function WorkflowEditorPage() {
             projects={projects}
             selected={selected}
             onChange={setStages}
-            onSelect={setSelected}
+            onSelect={selectNode}
+            onAddNode={addNode}
           />
         </Box>
+        {desktopInspector && (
+          <Box
+            sx={{
+              minHeight: 0,
+              borderLeft: '1px solid',
+              borderColor: 'divider',
+              bgcolor: 'background.paper',
+              overflowY: 'auto',
+            }}
+          >
+            {inspector}
+          </Box>
+        )}
+      </Box>
 
-        <Box
-          sx={{
-            borderLeft: { md: '1px solid' },
-            borderTop: { xs: '1px solid', md: 'none' },
-            borderColor: 'divider',
-            bgcolor: 'background.paper',
-            p: 2,
-            overflowY: 'auto',
-          }}
-        >
-          {!sel && (
-            <Stack spacing={1.5} sx={{ color: 'text.secondary' }}>
-              <Typography variant="subtitle2" color="text.primary" fontWeight={700}>
-                画布
-              </Typography>
-              <Typography variant="body2">
-                拖动节点摆位置；拖动画布空白处平移；滚轮缩放，右下角可适应画布。
-              </Typography>
-              <Typography variant="body2">
-                点「连线」后依次点两个节点建立依赖（先 → 后），点击连线可删除。
-              </Typography>
-              <Typography variant="body2">
-                依赖满足的节点会<strong>自动并行</strong>执行，无需配置并行度。
-              </Typography>
-              <Divider />
-              <Typography variant="overline">发起变量</Typography>
-              <Typography variant="caption" color="text.secondary">
-                在标题、内容、标签或节点提示词中使用 {'{{变量名}}'}。
+      <Drawer
+        anchor="left"
+        open={nodesOpen && !desktopNodes}
+        onClose={() => setNodesOpen(false)}
+        slotProps={{ paper: { sx: { width: 300, maxWidth: '88vw' } } }}
+      >
+        {nodeList}
+      </Drawer>
+
+      <Drawer
+        anchor="right"
+        open={inspectorOpen && !desktopInspector}
+        onClose={() => setInspectorOpen(false)}
+        slotProps={{ paper: { sx: { width: 380, maxWidth: '92vw' } } }}
+      >
+        <Box sx={{ height: '100%', overflowY: 'auto', bgcolor: 'background.paper' }}>
+          {inspector}
+        </Box>
+      </Drawer>
+
+      <Dialog open={settingsOpen} onClose={() => setSettingsOpen(false)} fullWidth maxWidth="md">
+        <DialogTitle>流程设置</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2.5} sx={{ pt: 1 }}>
+            <TextField
+              label="流程说明"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              multiline
+              minRows={3}
+              helperText="说明这个流程适合解决什么问题，以及产物如何交接。"
+            />
+            <Divider />
+            <Box>
+              <Typography variant="subtitle2" fontWeight={700} sx={{ mb: 1.5 }}>
+                发起变量
               </Typography>
               <VariableEditor variables={variables} onChange={setVariables} />
-              <Divider />
-              <Typography variant="overline">节点列表</Typography>
-              <Stack spacing={0.75}>
-                {stages.map((s) => (
-                  <Box
-                    key={s.key}
-                    onClick={() => setSelected(s.key)}
-                    sx={{
-                      px: 1.25,
-                      py: 0.9,
-                      borderRadius: 1.25,
-                      border: '1px solid',
-                      borderColor: 'divider',
-                      cursor: 'pointer',
-                      '&:hover': { bgcolor: 'action.hover' },
-                    }}
-                  >
-                    <Typography variant="body2" fontWeight={600} noWrap>
-                      {s.name || s.key}
+            </Box>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button variant="contained" onClick={() => setSettingsOpen(false)}>
+            完成
+          </Button>
+        </DialogActions>
+      </Dialog>
+    </Box>
+  )
+}
+
+function NodeList({
+  stages,
+  agents,
+  projects,
+  selected,
+  onSelect,
+  onAddNode,
+}: {
+  stages: WorkflowStage[]
+  agents: Agent[]
+  projects: Project[]
+  selected: string | null
+  onSelect: (key: string | null) => void
+  onAddNode: (kind: WorkflowStageKind, sourceKey?: string, branch?: 'true' | 'false') => void
+}) {
+  return (
+    <Box
+      sx={{ height: '100%', display: 'flex', flexDirection: 'column', bgcolor: 'background.paper' }}
+    >
+      <Box sx={{ px: 2, py: 1.5, borderBottom: '1px solid', borderColor: 'divider' }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <AccountTreeIcon sx={{ fontSize: 17, color: 'text.secondary' }} />
+          <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+            节点
+          </Typography>
+          <Typography sx={{ fontFamily: MONO_FONT, fontSize: 11, color: 'text.secondary' }}>
+            {stages.length}
+          </Typography>
+        </Stack>
+        <Stack direction="row" spacing={0.75} sx={{ mt: 1.25 }}>
+          <Button
+            size="small"
+            startIcon={<PsychologyIcon />}
+            disabled={agents.length === 0}
+            onClick={() => onAddNode('agent')}
+          >
+            智能体
+          </Button>
+          <Button size="small" startIcon={<CallSplitIcon />} onClick={() => onAddNode('condition')}>
+            逻辑
+          </Button>
+        </Stack>
+      </Box>
+      <List dense sx={{ flexGrow: 1, overflowY: 'auto', py: 1 }}>
+        {stages.map((stage, index) => {
+          const condition = stage.kind === 'condition'
+          const agentName = agents.find((agent) => agent.id === stage.agentId)?.name || '未绑定'
+          const projectName =
+            projects.find((project) => project.id === stage.projectId)?.name || '继承主项目'
+          return (
+            <ListItemButton
+              key={stage.key}
+              selected={selected === stage.key}
+              onClick={() => onSelect(stage.key)}
+              sx={{ alignItems: 'flex-start', py: 1.25 }}
+            >
+              <Box
+                sx={{
+                  width: 26,
+                  height: 26,
+                  mr: 1.25,
+                  mt: 0.15,
+                  border: '1px solid',
+                  borderColor: condition ? 'secondary.main' : 'primary.main',
+                  color: condition ? 'secondary.main' : 'primary.main',
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                  fontFamily: MONO_FONT,
+                  fontSize: 10,
+                  fontWeight: 700,
+                }}
+              >
+                {String(index + 1).padStart(2, '0')}
+              </Box>
+              <ListItemText
+                primary={stage.name || stage.key}
+                primaryTypographyProps={{ noWrap: true, fontSize: 13, fontWeight: 600 }}
+                secondary={
+                  <Box component="span" sx={{ display: 'block', mt: 0.35 }}>
+                    <Typography
+                      component="span"
+                      variant="caption"
+                      color="text.secondary"
+                      noWrap
+                      display="block"
+                      sx={{ fontFamily: MONO_FONT }}
+                    >
+                      {stage.key}
                     </Typography>
-                    <Typography variant="caption" color="text.secondary" noWrap display="block">
-                      {s.key} · {agents.find((a) => a.id === s.agentId)?.name || '未绑定'}
+                    <Typography
+                      component="span"
+                      variant="caption"
+                      color="text.secondary"
+                      noWrap
+                      display="block"
+                    >
+                      {condition ? '逻辑判断' : `${agentName} · ${projectName}`}
                     </Typography>
                   </Box>
-                ))}
-                {stages.length === 0 && (
-                  <Typography variant="caption">
-                    还没有节点，点画布上方「添加节点」开始。
-                  </Typography>
-                )}
-              </Stack>
-              <Button
-                size="small"
-                startIcon={<AddIcon />}
-                onClick={() => {
-                  const key = nextNodeKey(stages)
-                  setStages((prev) => [
-                    ...prev,
-                    {
-                      key,
-                      name: `节点 ${prev.length + 1}`,
-                      kind: 'agent',
-                      agentId: agents[0]?.id || '',
-                      dependsOn: [],
-                      maxRetries: 2,
-                      x: 48,
-                      y: 48,
-                    },
-                  ])
-                  setSelected(key)
-                }}
-              >
-                添加节点
-              </Button>
-            </Stack>
-          )}
-
-          {sel && (
-            <Stack spacing={2}>
-              <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                <Typography variant="subtitle2" fontWeight={700} sx={{ flexGrow: 1 }}>
-                  {sel.kind === 'condition' ? '逻辑节点属性' : '智能体节点属性'}
-                </Typography>
-                <Chip
-                  size="small"
-                  color={sel.kind === 'condition' ? 'secondary' : 'primary'}
-                  label={sel.kind === 'condition' ? '逻辑判断' : '智能体执行'}
-                />
-              </Box>
-              <TextField
-                size="small"
-                label="key"
-                value={sel.key}
-                onChange={(e) => renameKey(sel.key, e.target.value)}
-                helperText="小写字母 / 数字 / 连字符"
-                error={!/^[a-z0-9-]{1,40}$/.test(sel.key)}
+                }
               />
-              <TextField
-                size="small"
-                label="名称"
-                value={sel.name}
-                onChange={(e) => update(sel.key, { name: e.target.value })}
-              />
-              {sel.kind === 'condition' ? (
-                <>
-                  <TextField
-                    size="small"
-                    label="左侧变量 key"
-                    value={sel.condition?.left || ''}
-                    onChange={(e) =>
-                      update(sel.key, {
-                        condition: {
-                          ...(sel.condition || { left: '', op: 'exists' }),
-                          left: e.target.value,
-                        },
-                      })
-                    }
-                  />
-                  <TextField
-                    size="small"
-                    select
-                    label="判断运算符"
-                    value={sel.condition?.op || 'exists'}
-                    onChange={(e) =>
-                      update(sel.key, {
-                        condition: {
-                          ...(sel.condition || { left: '', op: 'exists' }),
-                          op: e.target.value as any,
-                        },
-                      })
-                    }
-                  >
-                    <MenuItem value="eq">等于（=）</MenuItem>
-                    <MenuItem value="neq">不等于（≠）</MenuItem>
-                    <MenuItem value="contains">包含</MenuItem>
-                    <MenuItem value="exists">变量存在</MenuItem>
-                  </TextField>
-                  {sel.condition?.op !== 'exists' && (
-                    <TextField
-                      size="small"
-                      label="比较值"
-                      value={sel.condition?.right || ''}
-                      onChange={(e) =>
-                        update(sel.key, {
-                          condition: {
-                            ...(sel.condition || { left: '', op: 'eq' }),
-                            right: e.target.value,
-                          },
-                        })
-                      }
-                    />
-                  )}
-                  <Divider />
-                  <Typography variant="caption" color="text.secondary">
-                    分支出口
-                  </Typography>
-                  {(['true', 'false'] as const).map((branch) => (
-                    <TextField
-                      key={branch}
-                      size="small"
-                      select
-                      label={`${branch.toUpperCase()} 分支 →`}
-                      value={sel.cases?.[branch] || ''}
-                      onChange={(e) =>
-                        update(sel.key, {
-                          cases: {
-                            ...(sel.cases || {}),
-                            [branch]: e.target.value || undefined,
-                          } as any,
-                        })
-                      }
-                    >
-                      <MenuItem value="">未连接</MenuItem>
-                      {stages
-                        .filter((x) => x.key !== sel.key)
-                        .map((x) => (
-                          <MenuItem key={x.key} value={x.key}>
-                            {x.name || x.key}
-                          </MenuItem>
-                        ))}
-                    </TextField>
-                  ))}
-                  <Typography variant="caption" color="text.secondary">
-                    组合逻辑可用多个判断节点串联；例如先判断标签，再判断变量。
-                  </Typography>
-                </>
-              ) : (
-                <>
-                  <TextField
-                    size="small"
-                    select
-                    label="智能体"
-                    value={sel.agentId}
-                    onChange={(e) => update(sel.key, { agentId: e.target.value })}
-                  >
-                    {agents.map((a) => (
-                      <MenuItem key={a.id} value={a.id}>
-                        {a.name}
-                      </MenuItem>
-                    ))}
-                  </TextField>
-                  <TextField
-                    size="small"
-                    select
-                    label="执行项目"
-                    value={sel.projectId || ''}
-                    onChange={(e) => update(sel.key, { projectId: e.target.value || undefined })}
-                  >
-                    <MenuItem value="">继承任务主项目</MenuItem>
-                    {projects.map((p) => (
-                      <MenuItem key={p.id} value={p.id}>
-                        {p.name}
-                      </MenuItem>
-                    ))}
-                  </TextField>
-                  <TextField
-                    size="small"
-                    label="跳过条件（tag:x / path:x / var:k=v）"
-                    value={sel.when || ''}
-                    onChange={(e) => update(sel.key, { when: e.target.value || undefined })}
-                  />
-                  <TextField
-                    size="small"
-                    type="number"
-                    label="中断重试上限（0-5）"
-                    value={sel.maxRetries ?? 2}
-                    slotProps={{ htmlInput: { min: 0, max: 5, step: 1 } }}
-                    onChange={(e) =>
-                      update(sel.key, {
-                        maxRetries: e.target.value === '' ? undefined : Number(e.target.value),
-                      })
-                    }
-                  />
-                  <TextField
-                    size="small"
-                    label="追加提示词（支持 {{变量名}}）"
-                    value={sel.promptAppend || ''}
-                    multiline
-                    minRows={3}
-                    onChange={(e) => update(sel.key, { promptAppend: e.target.value || undefined })}
-                  />
-                </>
-              )}
-              <Divider />
-              <Typography variant="caption" color="text.secondary">
-                普通上游依赖
-              </Typography>
-              <Box sx={{ display: 'flex', gap: 0.5, flexWrap: 'wrap' }}>
-                {sel.dependsOn.length === 0 && (
-                  <Typography variant="caption" color="text.secondary">
-                    入口节点（无依赖）
-                  </Typography>
-                )}
-                {sel.dependsOn.map((d) => (
-                  <Chip
-                    key={d}
-                    size="small"
-                    label={d}
-                    onDelete={() =>
-                      update(sel.key, { dependsOn: sel.dependsOn.filter((x) => x !== d) })
-                    }
-                  />
-                ))}
-              </Box>
-              <TextField
-                size="small"
-                select
-                label="添加依赖"
-                value=""
-                onChange={(e) => {
-                  const v = e.target.value
-                  if (v) update(sel.key, { dependsOn: [...sel.dependsOn, v] })
-                }}
-              >
-                <MenuItem value="">选择上游节点…</MenuItem>
-                {upstreamOptions.map((x) => (
-                  <MenuItem key={x.key} value={x.key}>
-                    {x.name || x.key}
-                  </MenuItem>
-                ))}
-              </TextField>
-              <Divider />
-              <Button
-                size="small"
-                color="error"
-                disabled={stages.length <= 1}
-                onClick={() => removeNode(sel.key)}
-              >
-                删除节点
-              </Button>
-            </Stack>
-          )}
-        </Box>
+            </ListItemButton>
+          )
+        })}
+        {stages.length === 0 && (
+          <Typography variant="body2" color="text.secondary" sx={{ px: 2, py: 3 }}>
+            还没有节点。从上方添加智能体或逻辑节点。
+          </Typography>
+        )}
+      </List>
+      <Box sx={{ px: 2, py: 1.5, borderTop: '1px solid', borderColor: 'divider' }}>
+        <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.65 }}>
+          依赖满足的节点会自动并行执行。点击节点可在属性面板中配置执行项目和提示词。
+        </Typography>
       </Box>
+    </Box>
+  )
+}
+
+function NodeInspector({
+  stage,
+  stages,
+  agents,
+  projects,
+  onChange,
+  onRemove,
+}: {
+  stage: WorkflowStage
+  stages: WorkflowStage[]
+  agents: Agent[]
+  projects: Project[]
+  onChange: (key: string, patch: Partial<WorkflowStage>) => void
+  onRemove: (key: string) => void
+}) {
+  const confirm = useConfirm()
+  const condition = stage.kind === 'condition'
+  const upstreamOptions = stages.filter(
+    (candidate) =>
+      candidate.key !== stage.key &&
+      !stage.dependsOn.includes(candidate.key) &&
+      !reaches(stages, candidate.key, stage.key),
+  )
+  const branchOptions = stages.filter(
+    (candidate) => candidate.key !== stage.key && !reaches(stages, stage.key, candidate.key),
+  )
+  const stageName = (key: string) => stages.find((candidate) => candidate.key === key)?.name || key
+
+  return (
+    <Stack spacing={2} sx={{ p: 2.5 }}>
+      <Box>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Typography variant="subtitle1" fontWeight={700} sx={{ flexGrow: 1 }}>
+            节点属性
+          </Typography>
+          <Chip
+            size="small"
+            color={condition ? 'secondary' : 'primary'}
+            variant="outlined"
+            label={condition ? '逻辑判断' : '智能体执行'}
+          />
+        </Stack>
+        <Typography variant="caption" color="text.secondary">
+          修改会立即反映在画布上，保存后对新的流程实例生效。
+        </Typography>
+      </Box>
+
+      <TextField
+        size="small"
+        label="节点 key"
+        value={stage.key}
+        onChange={(event) => {
+          const oldKey = stage.key
+          const newKey = event.target.value
+          if (newKey === oldKey || stages.some((candidate) => candidate.key === newKey)) return
+          onChange(oldKey, { key: newKey })
+          stages.forEach((candidate) => {
+            if (candidate.dependsOn.includes(oldKey)) {
+              onChange(candidate.key, {
+                dependsOn: candidate.dependsOn.map((dependency) =>
+                  dependency === oldKey ? newKey : dependency,
+                ),
+              })
+            }
+            const caseTargets = Object.values(candidate.cases || {})
+            if (caseTargets.includes(oldKey)) {
+              onChange(candidate.key, {
+                cases: Object.fromEntries(
+                  Object.entries(candidate.cases || {}).map(([branch, target]) => [
+                    branch,
+                    target === oldKey ? newKey : target,
+                  ]),
+                ),
+              })
+            }
+          })
+        }}
+        helperText="小写字母 / 数字 / 连字符"
+        error={!/^[a-z0-9-]{1,40}$/.test(stage.key)}
+      />
+      <TextField
+        size="small"
+        label="显示名称"
+        value={stage.name}
+        onChange={(event) => onChange(stage.key, { name: event.target.value })}
+      />
+
+      {condition ? (
+        <>
+          <Divider />
+          <TextField
+            size="small"
+            label="左侧变量 key"
+            value={stage.condition?.left || ''}
+            onChange={(event) =>
+              onChange(stage.key, {
+                condition: {
+                  ...(stage.condition || { left: '', op: 'exists' }),
+                  left: event.target.value,
+                },
+              })
+            }
+          />
+          <TextField
+            size="small"
+            select
+            label="判断运算符"
+            value={stage.condition?.op || 'exists'}
+            onChange={(event) =>
+              onChange(stage.key, {
+                condition: {
+                  ...(stage.condition || { left: '', op: 'exists' }),
+                  op: event.target.value as 'eq' | 'neq' | 'contains' | 'exists',
+                },
+              })
+            }
+          >
+            <MenuItem value="eq">等于（=）</MenuItem>
+            <MenuItem value="neq">不等于（≠）</MenuItem>
+            <MenuItem value="contains">包含</MenuItem>
+            <MenuItem value="exists">变量存在</MenuItem>
+          </TextField>
+          {stage.condition?.op !== 'exists' && (
+            <TextField
+              size="small"
+              label="比较值"
+              value={stage.condition?.right || ''}
+              onChange={(event) =>
+                onChange(stage.key, {
+                  condition: {
+                    ...(stage.condition || { left: '', op: 'eq' }),
+                    right: event.target.value,
+                  },
+                })
+              }
+            />
+          )}
+          <Box>
+            <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: 'block' }}>
+              分支出口
+            </Typography>
+            <Stack spacing={1.5}>
+              {(['true', 'false'] as const).map((branch) => (
+                <TextField
+                  key={branch}
+                  size="small"
+                  select
+                  label={`${branch.toUpperCase()} 分支 →`}
+                  value={stage.cases?.[branch] || ''}
+                  onChange={(event) => {
+                    const cases = { ...(stage.cases || {}) }
+                    if (event.target.value) cases[branch] = event.target.value
+                    else delete cases[branch]
+                    onChange(stage.key, { cases })
+                  }}
+                >
+                  <MenuItem value="">未连接</MenuItem>
+                  {branchOptions.map((candidate) => (
+                    <MenuItem key={candidate.key} value={candidate.key}>
+                      {candidate.name || candidate.key}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              ))}
+            </Stack>
+          </Box>
+        </>
+      ) : (
+        <>
+          <Divider />
+          <TextField
+            size="small"
+            select
+            label="执行智能体"
+            value={stage.agentId}
+            onChange={(event) => onChange(stage.key, { agentId: event.target.value })}
+          >
+            {agents.map((agent) => (
+              <MenuItem key={agent.id} value={agent.id}>
+                {agent.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            size="small"
+            select
+            label="执行项目"
+            value={stage.projectId || ''}
+            onChange={(event) =>
+              onChange(stage.key, { projectId: event.target.value || undefined })
+            }
+          >
+            <MenuItem value="">继承任务主项目</MenuItem>
+            {projects.map((project) => (
+              <MenuItem key={project.id} value={project.id}>
+                {project.name}
+              </MenuItem>
+            ))}
+          </TextField>
+          <TextField
+            size="small"
+            label="跳过条件"
+            value={stage.when || ''}
+            onChange={(event) => onChange(stage.key, { when: event.target.value || undefined })}
+            helperText="tag:x / path:x / var:k=v"
+          />
+          <TextField
+            size="small"
+            type="number"
+            label="中断重试上限（0-5）"
+            value={stage.maxRetries ?? 2}
+            slotProps={{ htmlInput: { min: 0, max: 5, step: 1 } }}
+            onChange={(event) =>
+              onChange(stage.key, {
+                maxRetries: event.target.value === '' ? undefined : Number(event.target.value),
+              })
+            }
+          />
+          <TextField
+            size="small"
+            label="追加提示词"
+            value={stage.promptAppend || ''}
+            multiline
+            minRows={4}
+            onChange={(event) =>
+              onChange(stage.key, { promptAppend: event.target.value || undefined })
+            }
+            helperText="支持 {{变量名}}，会追加到智能体的基础提示词之后。"
+          />
+        </>
+      )}
+
+      <Divider />
+      <Box>
+        <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: 'block' }}>
+          普通上游依赖
+        </Typography>
+        <Stack spacing={1.25}>
+          {stage.dependsOn.length === 0 &&
+            !stages.some(
+              (source) =>
+                source.kind === 'condition' &&
+                Object.values(source.cases || {}).includes(stage.key),
+            ) && (
+              <Typography variant="caption" color="text.secondary">
+                入口节点（无依赖）
+              </Typography>
+            )}
+          {stage.dependsOn.map((dependency) => (
+            <Chip
+              key={dependency}
+              size="small"
+              label={stageName(dependency)}
+              onDelete={() =>
+                onChange(stage.key, {
+                  dependsOn: stage.dependsOn.filter((candidate) => candidate !== dependency),
+                })
+              }
+            />
+          ))}
+          <TextField
+            size="small"
+            select
+            label="添加依赖"
+            value=""
+            onChange={(event) => {
+              const value = event.target.value
+              if (value) onChange(stage.key, { dependsOn: [...stage.dependsOn, value] })
+            }}
+          >
+            <MenuItem value="">选择上游节点…</MenuItem>
+            {upstreamOptions.map((candidate) => (
+              <MenuItem key={candidate.key} value={candidate.key}>
+                {candidate.name || candidate.key}
+              </MenuItem>
+            ))}
+          </TextField>
+        </Stack>
+      </Box>
+
+      <Divider />
+      <Button
+        size="small"
+        color="error"
+        startIcon={<DeleteOutlineIcon />}
+        disabled={stages.length <= 1}
+        onClick={async () => {
+          if (
+            await confirm({
+              title: '删除节点？',
+              content: `「${stage.name || stage.key}」及其连线会被移除。`,
+              danger: true,
+              okText: '删除',
+            })
+          ) {
+            onRemove(stage.key)
+          }
+        }}
+      >
+        删除节点
+      </Button>
+    </Stack>
+  )
+}
+
+function WorkflowOverview({
+  name,
+  description,
+  variables,
+  stages,
+  onDescriptionChange,
+  onOpenSettings,
+  onSelect,
+}: {
+  name: string
+  description: string
+  variables: WorkflowVariable[]
+  stages: WorkflowStage[]
+  onDescriptionChange: (value: string) => void
+  onOpenSettings: () => void
+  onSelect: (key: string | null) => void
+}) {
+  const conditionCount = stages.filter((stage) => stage.kind === 'condition').length
+  const entryCount = stages.filter(
+    (stage) =>
+      stage.dependsOn.length === 0 &&
+      !stages.some(
+        (source) =>
+          source.kind === 'condition' && Object.values(source.cases || {}).includes(stage.key),
+      ),
+  ).length
+  return (
+    <Stack spacing={2.5} sx={{ p: 2.5 }}>
+      <Box>
+        <Typography variant="subtitle1" fontWeight={700}>
+          流程概览
+        </Typography>
+        <Typography variant="caption" color="text.secondary">
+          选择画布或左侧列表中的节点，配置它的执行方式。
+        </Typography>
+      </Box>
+
+      <Box
+        sx={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+          border: '1px solid',
+          borderColor: 'divider',
+        }}
+      >
+        <OverviewMetric label="节点" value={stages.length} />
+        <OverviewMetric label="入口" value={entryCount} />
+        <OverviewMetric label="逻辑" value={conditionCount} />
+      </Box>
+
+      <TextField
+        size="small"
+        label="流程说明"
+        value={description}
+        onChange={(event) => onDescriptionChange(event.target.value)}
+        multiline
+        minRows={4}
+        helperText="说明适用场景和产物交接方式。"
+      />
+
+      <Box>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+          <Typography variant="subtitle2" sx={{ flexGrow: 1 }}>
+            发起变量
+          </Typography>
+          <Button size="small" startIcon={<SettingsOutlinedIcon />} onClick={onOpenSettings}>
+            管理
+          </Button>
+        </Stack>
+        {variables.length === 0 ? (
+          <Typography variant="body2" color="text.secondary">
+            还没有发起变量。添加后可在标题、内容、标签或节点提示词中通过 {'{{变量名}}'} 引用。
+          </Typography>
+        ) : (
+          <Stack spacing={0.75}>
+            {variables.map((variable) => (
+              <Box
+                key={variable.key}
+                sx={{ px: 1.25, py: 1, border: '1px solid', borderColor: 'divider' }}
+              >
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <Typography variant="body2" fontWeight={600} sx={{ flexGrow: 1 }} noWrap>
+                    {variable.label}
+                  </Typography>
+                  {variable.required && <Chip size="small" color="warning" label="必填" />}
+                </Stack>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  noWrap
+                  display="block"
+                  sx={{ fontFamily: MONO_FONT }}
+                >
+                  {variable.key}
+                </Typography>
+              </Box>
+            ))}
+          </Stack>
+        )}
+      </Box>
+
+      <Divider />
+      <Box>
+        <Typography variant="subtitle2" sx={{ mb: 1 }}>
+          绘制约定
+        </Typography>
+        <Stack spacing={1}>
+          <Typography variant="body2" color="text.secondary">
+            从右侧输出端口拖到下游节点，或先点输出端口再点目标节点。点击连线可删除依赖。
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            逻辑节点的 T / F 端口分别对应 TRUE 和 FALSE 分支；入口节点会立即具备执行条件。
+          </Typography>
+        </Stack>
+      </Box>
+
+      {stages.length > 0 && (
+        <Button variant="outlined" onClick={() => onSelect(stages[0].key)}>
+          选择第一个节点
+        </Button>
+      )}
+      <Typography variant="caption" color="text.secondary">
+        {name || '未命名工作流'} · 保存后对新的流程实例生效
+      </Typography>
+    </Stack>
+  )
+}
+
+function OverviewMetric({ label, value }: { label: string; value: number }) {
+  return (
+    <Box
+      sx={{
+        px: 1.25,
+        py: 1.5,
+        borderRight: '1px solid',
+        borderColor: 'divider',
+        '&:last-of-type': { borderRight: 0 },
+      }}
+    >
+      <Typography variant="caption" color="text.secondary">
+        {label}
+      </Typography>
+      <Typography sx={{ fontFamily: MONO_FONT, fontSize: 20, fontWeight: 700 }}>{value}</Typography>
     </Box>
   )
 }
@@ -664,59 +1155,65 @@ function VariableEditor({
   onChange: (next: WorkflowVariable[]) => void
 }) {
   const update = (index: number, patch: Partial<WorkflowVariable>) => {
-    onChange(variables.map((v, i) => (i === index ? { ...v, ...patch } : v)))
+    onChange(
+      variables.map((variable, current) =>
+        current === index ? { ...variable, ...patch } : variable,
+      ),
+    )
   }
   return (
     <Stack spacing={1.25}>
-      {variables.map((v, index) => (
+      {variables.map((variable, index) => (
         <Box
-          key={`${index}-${v.key}`}
-          sx={{ p: 1.25, border: '1px solid', borderColor: 'divider', borderRadius: 1.25 }}
+          key={index}
+          sx={{ p: 1.5, border: '1px solid', borderColor: 'divider', borderRadius: 1 }}
         >
           <Stack spacing={1.25}>
-            <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 1 }}>
+            <Box
+              sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 1 }}
+            >
               <TextField
                 size="small"
-                label="key"
-                value={v.key}
-                onChange={(e) => update(index, { key: e.target.value })}
+                label="变量 key"
+                value={variable.key}
+                onChange={(event) => update(index, { key: event.target.value })}
               />
               <TextField
                 size="small"
                 label="显示名称"
-                value={v.label}
-                onChange={(e) => update(index, { label: e.target.value })}
+                value={variable.label}
+                onChange={(event) => update(index, { label: event.target.value })}
               />
             </Box>
             <TextField
               size="small"
               label="说明（可选）"
-              value={v.description || ''}
-              onChange={(e) => update(index, { description: e.target.value || undefined })}
+              value={variable.description || ''}
+              onChange={(event) => update(index, { description: event.target.value || undefined })}
             />
             <TextField
               size="small"
               label="选项（逗号分隔，可选）"
-              value={(v.options || []).join(', ')}
-              onChange={(e) =>
+              value={(variable.options || []).join(', ')}
+              onChange={(event) =>
                 update(index, {
-                  options: e.target.value
+                  options: event.target.value
                     .split(',')
-                    .map((x) => x.trim())
+                    .map((option) => option.trim())
                     .filter(Boolean),
                 })
               }
             />
-            {(v.options || []).length > 0 ? (
+            {(variable.options || []).length > 0 ? (
               <TextField
                 size="small"
                 select
                 label="默认值（可选）"
-                value={v.default || ''}
-                onChange={(e) => update(index, { default: e.target.value || undefined })}
+                value={variable.default || ''}
+                onChange={(event) => update(index, { default: event.target.value || undefined })}
               >
                 <MenuItem value="">无默认值</MenuItem>
-                {v.options?.map((option) => (
+                {variable.options?.map((option) => (
                   <MenuItem key={option} value={option}>
                     {option}
                   </MenuItem>
@@ -726,8 +1223,8 @@ function VariableEditor({
               <TextField
                 size="small"
                 label="默认值（可选）"
-                value={v.default || ''}
-                onChange={(e) => update(index, { default: e.target.value || undefined })}
+                value={variable.default || ''}
+                onChange={(event) => update(index, { default: event.target.value || undefined })}
               />
             )}
             <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -735,8 +1232,8 @@ function VariableEditor({
                 control={
                   <Checkbox
                     size="small"
-                    checked={!!v.required}
-                    onChange={(e) => update(index, { required: e.target.checked })}
+                    checked={!!variable.required}
+                    onChange={(event) => update(index, { required: event.target.checked })}
                   />
                 }
                 label="必填"
@@ -744,7 +1241,7 @@ function VariableEditor({
               <Button
                 size="small"
                 color="error"
-                onClick={() => onChange(variables.filter((_, i) => i !== index))}
+                onClick={() => onChange(variables.filter((_, current) => current !== index))}
               >
                 删除
               </Button>
@@ -773,9 +1270,9 @@ function VariableEditor({
 }
 
 function nextNodeKey(stages: WorkflowStage[]): string {
-  for (let i = 1; i < 999; i++) {
-    const key = `node-${i}`
-    if (!stages.some((s) => s.key === key)) return key
+  for (let index = 1; index < 999; index++) {
+    const key = `node-${index}`
+    if (!stages.some((stage) => stage.key === key)) return key
   }
   return `node-${Date.now()}`
 }

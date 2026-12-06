@@ -2669,3 +2669,56 @@ async fn workflow_run_applies_task_type_template() {
     let tags: Vec<String> = serde_json::from_str(task["tags"].as_str().unwrap()).unwrap();
     assert_eq!(tags, vec!["from-type"]);
 }
+
+/// 旧任务类型即使变量定义为空，实例化时也应从模板占位符收集全部输入。
+#[actix_web::test]
+async fn legacy_task_type_instantiation_infers_template_variables() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "owner-legacy-type").await;
+    let (ws, _board) = create_ws(&app, &owner).await;
+
+    let type_id: String = sqlx::query_scalar(
+        "SELECT id FROM task_types WHERE workspace_id = ? AND name = 'Bug 修复'",
+    )
+    .bind(&ws)
+    .fetch_one(&ctx.state.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE task_types SET variables_schema = '[]' WHERE id = ?")
+        .bind(&type_id)
+        .execute(&ctx.state.db)
+        .await
+        .unwrap();
+
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/task-types/{type_id}/instantiate"))
+                .set_json(json!({
+                    "variables": {
+                        "title": "登录失败",
+                        "problem": "输入正确密码仍被拒绝",
+                        "expected": "登录成功并进入首页"
+                    }
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "旧模板应能推导变量并实例化: {task}");
+    assert_eq!(task["title"], "修复: 登录失败");
+    assert!(
+        task["content"]
+            .as_str()
+            .unwrap()
+            .contains("输入正确密码仍被拒绝")
+    );
+    assert!(
+        task["content"]
+            .as_str()
+            .unwrap()
+            .contains("登录成功并进入首页")
+    );
+}
