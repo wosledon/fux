@@ -1,5 +1,5 @@
 //! 节点通道协议（runtime ↔ 控制面，出站 WebSocket）。
-use crate::runner::RunSpec;
+use crate::runner::{PushSpec, RunSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -23,6 +23,10 @@ pub enum ServerMsg {
         run_id: String,
         request_id: String,
         decision: String,
+    },
+    Push {
+        request_id: String,
+        spec: Box<PushSpec>,
     },
     Ping,
 }
@@ -61,6 +65,10 @@ pub enum RuntimeMsg {
         session_id: String,
         pushed: bool,
         head: Option<String>,
+        error: Option<String>,
+    },
+    PushResult {
+        request_id: String,
         error: Option<String>,
     },
     Pong,

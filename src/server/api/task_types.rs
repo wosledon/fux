@@ -365,6 +365,7 @@ struct InstantiateReq {
     tags: Option<Vec<String>>,
     assignee_agent_id: Option<String>,
     lane_id: Option<String>,
+    use_worktree: Option<bool>,
 }
 
 /// 模板实例化：填变量 → 一键建卡（FR-04）。
@@ -402,6 +403,7 @@ async fn instantiate(
                 .clone()
                 .or(defaults.assignee_agent_id),
             lane_id: body.lane_id.clone().or(defaults.lane_id),
+            use_worktree: body.use_worktree.unwrap_or(true),
             created_by: Some(user.id.clone()),
         },
     )

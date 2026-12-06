@@ -327,6 +327,7 @@ struct RunReq {
     priority: Option<i64>,
     tags: Option<Vec<String>>,
     variables: Option<serde_json::Value>,
+    use_worktree: Option<bool>,
 }
 
 /// 一句话发起：直接生成 ready 任务，调度器认领后由 DAG 引擎派发入口节点。
@@ -479,7 +480,7 @@ async fn run(
     .await?;
     let task_id = crate::new_id();
     sqlx::query(
-        "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, workflow_id, workflow_inputs, workflow_snapshot, title, content, status, lane_id, priority, tags, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,'ready',?,?,?,?)",
+        "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, workflow_id, workflow_inputs, workflow_snapshot, title, content, status, lane_id, priority, tags, use_worktree, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,'ready',?,?,?,?,?)",
     )
     .bind(&task_id).bind(&board_id).bind(&wf.workspace_id).bind(&body.type_id)
     .bind(&project_id).bind(&wf.id)
@@ -488,7 +489,7 @@ async fn run(
     .bind(title).bind(content)
     .bind(lane.map(|l| l.id)).bind(priority)
     .bind(serde_json::to_string(&tags).unwrap_or_else(|_| "[]".into()))
-    .bind(&user.id)
+    .bind(body.use_worktree.unwrap_or(true)).bind(&user.id)
     .execute(&state.db).await?;
     let task = crate::server::domain::load_task(&state, &task_id).await?;
     events::append(

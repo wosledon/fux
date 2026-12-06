@@ -203,6 +203,12 @@ async fn handle_msg(state: &SharedState, node_id: &str, msg: RuntimeMsg) {
             };
             gitflow::finish_run(state, &run_id, outcome, Some((pushed, head))).await;
         }
+        RuntimeMsg::PushResult { request_id, error } => {
+            state
+                .nodes
+                .resolve_push(&request_id, error.map_or(Ok(()), Err))
+                .await;
+        }
         RuntimeMsg::Pong => {}
     }
 }

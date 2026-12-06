@@ -144,6 +144,7 @@ export interface Task {
   mergeCommit?: string
   workflowInputs: string
   workflowSnapshot?: string
+  useWorktree: number
   retryCount: number
   version: number
   createdBy?: string

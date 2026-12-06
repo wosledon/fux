@@ -1119,7 +1119,6 @@ async fn finalize(
     }
 
     let mut main_branch: Option<String> = None;
-    let mut has_remote = false;
     for sink in sinks(&instance_stages) {
         let Some(run) = latest.get(&sink.key) else {
             continue;
@@ -1136,31 +1135,16 @@ async fn finalize(
         if main_branch.is_none() {
             main_branch = branch.clone();
         }
-        let sink_has_remote = if let Ok(p) =
-            sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
-                .bind(&pid)
-                .fetch_one(&mut *tx)
-                .await
-        {
-            p.remote_url
-                .as_deref()
-                .map(|r| !r.is_empty())
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        has_remote |= sink_has_remote;
         sqlx::query(
             "INSERT OR IGNORE INTO deliveries (id, task_id, project_id, node_key, branch, pr_state) VALUES (?,?,?,?,?,?)",
         )
         .bind(crate::new_id()).bind(&current.id).bind(&pid).bind(&sink.key).bind(&branch)
-        .bind(if sink_has_remote { "open" } else { "local" })
+        .bind("local")
         .execute(&mut *tx)
         .await?;
     }
-    let pr_state = if has_remote { "open" } else { "local" };
     sqlx::query("UPDATE tasks SET pr_state = ?, branch = COALESCE(branch, ?) WHERE id = ?")
-        .bind(pr_state)
+        .bind("local")
         .bind(&main_branch)
         .bind(&current.id)
         .execute(&mut *tx)
@@ -1716,6 +1700,31 @@ async fn reset_stage_worktrees(
     stages: &[StageSpec],
     keys: &HashSet<String>,
 ) {
+    if task.use_worktree == 0 {
+        for stage in stages.iter().filter(|s| keys.contains(&s.key)) {
+            let pid = stage.project_id.clone().or_else(|| task.project_id.clone());
+            let Some(pid) = pid else { continue };
+            let Ok(project) = projects::load_project(state, &pid).await else {
+                continue;
+            };
+            let repo = if project.kind == "git" {
+                crate::git::checkout_dir(&state.data_dir, &project.id)
+            } else {
+                std::path::PathBuf::from(project.local_path.clone().unwrap_or_default())
+            };
+            if !crate::git::is_repo(&repo).await {
+                continue;
+            }
+            let _ = crate::git::git(&repo, &["checkout", &project.default_branch]).await;
+            let branch = format!(
+                "fux/task-{}/{}",
+                &task.id[..8.min(task.id.len())],
+                stage.key
+            );
+            let _ = crate::git::git(&repo, &["branch", "-D", &branch]).await;
+        }
+        return;
+    }
     for stage in stages.iter().filter(|s| keys.contains(&s.key)) {
         let pid = stage.project_id.clone().or_else(|| task.project_id.clone());
         let Some(pid) = pid else { continue };

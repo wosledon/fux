@@ -506,6 +506,7 @@ async fn dispatch_inner(
             local_path: p.local_path,
             default_branch: p.default_branch,
         }),
+        use_worktree: task.use_worktree != 0,
         branch,
         base_branch,
         stage_key,
@@ -577,20 +578,44 @@ async fn run_local(state: SharedState, run_id: String, mut spec: RunSpec) {
     };
     let branch = run.branch.clone().unwrap_or_else(|| spec.branch.clone());
     let base = spec.base_branch.clone();
-    if let Err(e) =
-        gitflow::prepare_workspace(&state, project.as_ref(), &workdir, &branch, base.as_deref())
-            .await
+    let shared_lock = if task.use_worktree == 0 {
+        if let Some(project) = &project {
+            Some(gitflow::project_lock(&state, &project.id).await)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let _shared_guard = if let Some(lock) = &shared_lock {
+        Some(lock.lock().await)
+    } else {
+        None
+    };
+    let workdir = match gitflow::prepare_workspace(
+        &state,
+        project.as_ref(),
+        &workdir,
+        &branch,
+        base.as_deref(),
+        task.use_worktree != 0,
+        &task.id,
+    )
+    .await
     {
-        let outcome = RunOutcome {
-            status: "failed".into(),
-            stop_reason: "interrupted".into(),
-            turn_count: 0,
-            session_id: String::new(),
-            error: Some(format!("准备工作区失败: {e:#}")),
-        };
-        gitflow::finish_run(&state, &run_id, outcome, None).await;
-        return;
-    }
+        Ok(dir) => dir,
+        Err(e) => {
+            let outcome = RunOutcome {
+                status: "failed".into(),
+                stop_reason: "interrupted".into(),
+                turn_count: 0,
+                session_id: String::new(),
+                error: Some(format!("准备工作区失败: {e:#}")),
+            };
+            gitflow::finish_run(&state, &run_id, outcome, None).await;
+            return;
+        }
+    };
     crate::git::materialize_upstreams(&workdir, &spec.upstream)
         .await
         .ok();

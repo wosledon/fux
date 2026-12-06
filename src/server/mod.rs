@@ -15,17 +15,21 @@ pub mod watchdog;
 pub mod workflow;
 
 use crate::proto::ServerMsg;
+use crate::runner::PushSpec;
 use events::EventEnvelope;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, broadcast, mpsc};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+
+type PendingPushes = Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>;
 
 /// 已连接节点通道注册表。
 #[derive(Default, Clone)]
 pub struct NodeRegistry {
     inner: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerMsg>>>>,
+    pending_pushes: PendingPushes,
 }
 
 impl NodeRegistry {
@@ -40,6 +44,42 @@ impl NodeRegistry {
         match map.get(node_id) {
             Some(tx) => tx.send(msg).is_ok(),
             None => false,
+        }
+    }
+
+    /// 请求远程节点推送已完成 Run 的分支，并等待结果。
+    pub async fn push(&self, node_id: &str, spec: PushSpec) -> Option<Result<(), String>> {
+        let request_id = crate::new_id();
+        let (tx, rx) = oneshot::channel();
+        self.pending_pushes
+            .lock()
+            .await
+            .insert(request_id.clone(), tx);
+        let sent = self
+            .send(
+                node_id,
+                ServerMsg::Push {
+                    request_id: request_id.clone(),
+                    spec: Box::new(spec),
+                },
+            )
+            .await;
+        if !sent {
+            self.pending_pushes.lock().await.remove(&request_id);
+            return None;
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(65), rx).await;
+        self.pending_pushes.lock().await.remove(&request_id);
+        match result {
+            Ok(Ok(result)) => Some(result),
+            Ok(Err(_)) => Some(Err("节点推送请求通道已关闭".into())),
+            Err(_) => Some(Err("节点推送超时（65s）".into())),
+        }
+    }
+
+    pub async fn resolve_push(&self, request_id: &str, result: Result<(), String>) {
+        if let Some(tx) = self.pending_pushes.lock().await.remove(request_id) {
+            let _ = tx.send(result);
         }
     }
 }

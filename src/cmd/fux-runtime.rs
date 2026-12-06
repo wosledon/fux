@@ -3,7 +3,7 @@ use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use fux::git;
 use fux::proto::{Capabilities, RuntimeMsg, ServerMsg, probe_clis};
-use fux::runner::{RunOutcome, RunSink, RunSpec};
+use fux::runner::{ProjectSpec, RunOutcome, RunSink, RunSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -42,6 +42,7 @@ enum Cmd {
 
 type Perms = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
 type Cancels = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<()>>>>;
+type ProjectLocks = Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RuntimeConfig {
@@ -193,6 +194,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
 
     let perms: Perms = Arc::new(Mutex::new(HashMap::new()));
     let cancels: Cancels = Arc::new(Mutex::new(HashMap::new()));
+    let project_locks: ProjectLocks = Arc::new(Mutex::new(HashMap::new()));
     let active = Arc::new(std::sync::atomic::AtomicU32::new(0));
 
     // 心跳每 10 秒续约；能力在连接建立时及此后每分钟重新探测。
@@ -255,11 +257,12 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
                 let tx = tx.clone();
                 let perms = perms.clone();
                 let cancels = cancels.clone();
+                let project_locks = project_locks.clone();
                 let data_dir = data_dir.to_path_buf();
                 let active = active.clone();
                 active.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::spawn(async move {
-                    execute_run(*spec, tx, perms, cancels, data_dir).await;
+                    execute_run(*spec, tx, perms, cancels, project_locks, data_dir).await;
                     active.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 });
             }
@@ -279,6 +282,29 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
                     let _ = p.send(decision);
                 }
             }
+            ServerMsg::Push { request_id, spec } => {
+                let tx = tx.clone();
+                let data_dir = data_dir.to_path_buf();
+                tokio::spawn(async move {
+                    let workdir = push_workdir(
+                        &data_dir,
+                        &spec.task_id,
+                        spec.stage_key.as_deref(),
+                        spec.project.as_ref(),
+                        spec.use_worktree,
+                    );
+                    let remote = spec
+                        .project
+                        .as_ref()
+                        .and_then(|project| project.remote_url.as_deref())
+                        .unwrap_or("origin");
+                    let error = git::push_to(&workdir, remote, &spec.branch)
+                        .await
+                        .err()
+                        .map(|e| format!("{e:#}"));
+                    let _ = tx.send(RuntimeMsg::PushResult { request_id, error });
+                });
+            }
             ServerMsg::Ping => {
                 let _ = tx.send(RuntimeMsg::Pong);
             }
@@ -295,42 +321,89 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
     Ok(!removed)
 }
 
+fn push_workdir(
+    data_dir: &Path,
+    task_id: &str,
+    stage_key: Option<&str>,
+    project: Option<&ProjectSpec>,
+    use_worktree: bool,
+) -> PathBuf {
+    if use_worktree {
+        return match stage_key {
+            Some(key) => git::stage_worktree_dir(data_dir, task_id, key),
+            None => git::worktree_dir(data_dir, task_id),
+        };
+    }
+    match project {
+        Some(project) if project.kind == "git" => git::checkout_dir(data_dir, &project.project_id),
+        Some(project) => PathBuf::from(project.local_path.clone().unwrap_or_default()),
+        None => data_dir.join("workspaces").join(task_id),
+    }
+}
+
 async fn prepare_workdir(data_dir: &Path, spec: &RunSpec) -> anyhow::Result<PathBuf> {
-    let wt = if spec.stage_key.is_empty() {
-        git::worktree_dir(data_dir, &spec.task_id)
-    } else {
-        git::stage_worktree_dir(data_dir, &spec.task_id, &spec.stage_key)
-    };
     let base = spec
         .base_branch
         .clone()
         .or_else(|| spec.project.as_ref().map(|p| p.default_branch.clone()))
         .unwrap_or_else(|| "main".into());
-    match &spec.project {
-        Some(p) if p.kind == "git" => {
-            let repo = git::checkout_dir(data_dir, &p.project_id);
-            git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
-            git::prepare_worktree(&repo, &wt, &spec.branch, &base).await?;
-        }
-        Some(p) => {
-            let lp = std::path::Path::new(p.local_path.as_deref().unwrap_or(""));
-            if git::is_repo(lp).await {
-                git::prepare_worktree(lp, &wt, &spec.branch, &base).await?;
-            } else if !wt.exists() {
-                git::copy_dir_recursive(lp, &wt)?;
-                git::init_repo(&wt).await?;
-                git::commit_all(&wt, "fux: baseline").await.ok();
+    let dir = if !spec.use_worktree {
+        match &spec.project {
+            Some(p) if p.kind == "git" => {
+                let repo = git::checkout_dir(data_dir, &p.project_id);
+                git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
+                git::prepare_shared_checkout(&repo, &spec.branch, &base).await?;
+                repo
+            }
+            Some(p) => {
+                let lp = std::path::PathBuf::from(p.local_path.clone().unwrap_or_default());
+                if git::is_repo(&lp).await {
+                    git::prepare_shared_checkout(&lp, &spec.branch, &base).await?;
+                }
+                lp
+            }
+            None => {
+                let dir = data_dir.join("workspaces").join(&spec.task_id);
+                tokio::fs::create_dir_all(&dir).await?;
+                if !git::is_repo(&dir).await {
+                    git::init_repo(&dir).await?;
+                }
+                dir
             }
         }
-        None => {
-            tokio::fs::create_dir_all(&wt).await?;
-            if !git::is_repo(&wt).await {
-                git::init_repo(&wt).await?;
+    } else {
+        let wt = if spec.stage_key.is_empty() {
+            git::worktree_dir(data_dir, &spec.task_id)
+        } else {
+            git::stage_worktree_dir(data_dir, &spec.task_id, &spec.stage_key)
+        };
+        match &spec.project {
+            Some(p) if p.kind == "git" => {
+                let repo = git::checkout_dir(data_dir, &p.project_id);
+                git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
+                git::prepare_worktree(&repo, &wt, &spec.branch, &base).await?;
+            }
+            Some(p) => {
+                let lp = std::path::Path::new(p.local_path.as_deref().unwrap_or(""));
+                if git::is_repo(lp).await {
+                    git::prepare_worktree(lp, &wt, &spec.branch, &base).await?;
+                } else if !wt.exists() {
+                    git::copy_dir_recursive(lp, &wt)?;
+                    git::init_repo(&wt).await?;
+                    git::commit_all(&wt, "fux: baseline").await.ok();
+                }
+            }
+            None => {
+                tokio::fs::create_dir_all(&wt).await?;
+                if !git::is_repo(&wt).await {
+                    git::init_repo(&wt).await?;
+                }
             }
         }
-    }
-    git::materialize_upstreams(&wt, &spec.upstream).await.ok();
-    Ok(wt)
+        wt
+    };
+    git::materialize_upstreams(&dir, &spec.upstream).await.ok();
+    Ok(dir)
 }
 
 struct RemoteSink {
@@ -399,9 +472,31 @@ async fn execute_run(
     tx: mpsc::UnboundedSender<RuntimeMsg>,
     perms: Perms,
     cancels: Cancels,
+    project_locks: ProjectLocks,
     data_dir: PathBuf,
 ) {
     let run_id = spec.run_id.clone();
+    let shared_lock = if !spec.use_worktree {
+        match &spec.project {
+            Some(project) => {
+                let mut locks = project_locks.lock().await;
+                Some(
+                    locks
+                        .entry(project.project_id.clone())
+                        .or_insert_with(|| Arc::new(Mutex::new(())))
+                        .clone(),
+                )
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    let _shared_guard = if let Some(lock) = &shared_lock {
+        Some(lock.lock().await)
+    } else {
+        None
+    };
     let workdir = match prepare_workdir(&data_dir, &spec).await {
         Ok(w) => w,
         Err(e) => {
@@ -431,30 +526,13 @@ async fn execute_run(
     let outcome: RunOutcome = fux::runner::execute(spec.clone(), sink, cancel_rx).await;
     cancels.lock().await.remove(&run_id);
 
-    // 完成 → commit + push（git 原生交付）
-    let mut pushed = false;
+    // 完成 → 仅提交；是否推送由审核阶段人工决定。
+    let pushed = false;
     let mut head = None;
     let mut error = outcome.error.clone();
-    if outcome.status == "finished" {
+    if outcome.status == "finished" && git::is_repo(&workdir).await {
         match git::commit_all(&workdir, &format!("fux(task): {}", spec.title)).await {
-            Ok(h) => {
-                head = h;
-                let has_remote = spec
-                    .project
-                    .as_ref()
-                    .and_then(|p| p.remote_url.as_deref())
-                    .map(|r| !r.is_empty())
-                    .unwrap_or(false)
-                    || git::has_remote(&workdir).await;
-                if has_remote {
-                    match git::push(&workdir, &spec.branch).await {
-                        Ok(_) => pushed = true,
-                        Err(e) => {
-                            error = Some(format!("git push 失败: {e:#}"));
-                        }
-                    }
-                }
-            }
+            Ok(h) => head = h,
             Err(e) => error = Some(format!("git commit 失败: {e:#}")),
         }
         // 无新提交时仍上报分支 HEAD，供下游节点引用产物

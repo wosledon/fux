@@ -30,6 +30,8 @@ import {
   InputAdornment,
   Tabs,
   Tab,
+  Checkbox,
+  FormControlLabel,
 } from '@mui/material'
 import AddIcon from '@mui/icons-material/Add'
 import AutoAwesomeIcon from '@mui/icons-material/AutoAwesome'
@@ -1082,6 +1084,7 @@ function CreateTaskDialog({
   const [assignee, setAssignee] = useState('')
   const [tags, setTags] = useState('')
   const [laneId, setLaneId] = useState('')
+  const [useWorktree, setUseWorktree] = useState(true)
   const [vars, setVars] = useState<Record<string, string>>({})
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1194,6 +1197,7 @@ function CreateTaskDialog({
           priority,
           tags: parsedTags,
           variables: workflowValues,
+          useWorktree,
         })
       } else if (typeId) {
         await post(`/task-types/${typeId}/instantiate`, {
@@ -1203,6 +1207,7 @@ function CreateTaskDialog({
           tags: parsedTags,
           assigneeAgentId: kind === 'agent' ? id : undefined,
           laneId: laneId || undefined,
+          useWorktree,
         })
       } else {
         await post('/tasks', {
@@ -1214,6 +1219,7 @@ function CreateTaskDialog({
           tags: parsedTags,
           assigneeAgentId: kind === 'agent' ? id : undefined,
           laneId: laneId || undefined,
+          useWorktree,
         })
       }
       onCreated(mode)
@@ -1228,6 +1234,7 @@ function CreateTaskDialog({
       setPriority(0)
       setTags('')
       setLaneId('')
+      setUseWorktree(true)
     } catch (e: any) {
       setErr(e.message)
     } finally {
@@ -1565,6 +1572,27 @@ function CreateTaskDialog({
                     节点智能体与执行项目由工作流模板定义；发起后进入待办，调度器自动认领。
                   </Typography>
                 )}
+                <Box>
+                  <FormControlLabel
+                    control={
+                      <Checkbox
+                        size="small"
+                        checked={useWorktree}
+                        onChange={(event) => setUseWorktree(event.target.checked)}
+                      />
+                    }
+                    label="创建独立 Worktree"
+                  />
+                  <Typography
+                    variant="caption"
+                    color="text.secondary"
+                    sx={{ display: 'block', mt: -0.5 }}
+                  >
+                    {useWorktree
+                      ? '每个节点在独立工作区执行，避免并行任务相互影响。'
+                      : '直接使用项目目录；同一项目的并行节点会串行执行，并共享未提交变更。'}
+                  </Typography>
+                </Box>
                 <Box>
                   <Typography
                     variant="caption"

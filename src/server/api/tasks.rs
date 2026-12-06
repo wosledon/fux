@@ -3,7 +3,7 @@ use crate::server::auth::{AuthUser, require};
 use crate::server::domain::{self, MoveOpts};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::events;
-use crate::server::models::{Lane, Run, Task};
+use crate::server::models::{Delivery, Lane, Run, Task};
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
 use serde_json::json;
@@ -20,6 +20,7 @@ pub struct NewTask {
     pub tags: Vec<String>,
     pub assignee_agent_id: Option<String>,
     pub lane_id: Option<String>,
+    pub use_worktree: bool,
     pub created_by: Option<String>,
 }
 
@@ -114,13 +115,13 @@ pub async fn create_task(state: &SharedState, n: NewTask) -> ApiResult<Task> {
     let id = crate::new_id();
     let branch = format!("fux/task-{}", &id[..8]);
     sqlx::query(
-        "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, title, content, status, lane_id, priority, tags, assignee_agent_id, branch, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO tasks (id, board_id, workspace_id, type_id, project_id, title, content, status, lane_id, priority, tags, assignee_agent_id, branch, use_worktree, created_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
     )
     .bind(&id).bind(&n.board_id).bind(&n.workspace_id).bind(&n.type_id).bind(&n.project_id)
     .bind(&n.title).bind(&n.content).bind(status)
     .bind(lane.map(|l| l.id)).bind(n.priority)
     .bind(serde_json::to_string(&n.tags).unwrap_or_else(|_| "[]".into()))
-    .bind(&n.assignee_agent_id).bind(&branch).bind(&n.created_by)
+    .bind(&n.assignee_agent_id).bind(&branch).bind(n.use_worktree).bind(&n.created_by)
     .execute(&state.db).await?;
     let task = domain::load_task(state, &id).await?;
     events::append(
@@ -276,6 +277,7 @@ struct CreateReq {
     tags: Option<Vec<String>>,
     assignee_agent_id: Option<String>,
     lane_id: Option<String>,
+    use_worktree: Option<bool>,
 }
 
 async fn create(
@@ -301,6 +303,7 @@ async fn create(
             tags: body.tags.clone().unwrap_or_default(),
             assignee_agent_id: body.assignee_agent_id.clone(),
             lane_id: body.lane_id.clone(),
+            use_worktree: body.use_worktree.unwrap_or(true),
             created_by: Some(user.id.clone()),
         },
     )
@@ -578,7 +581,8 @@ async fn get_pr(
     let task = domain::load_task(&state, &id).await?;
     require(&state.db, &task.workspace_id, &user.id, "member").await?;
     let mut create_url = None;
-    if let Some(pid) = &task.project_id
+    if task.pr_state.as_deref() == Some("open")
+        && let Some(pid) = &task.project_id
         && let Ok(p) = crate::server::api::projects::load_project(&state, pid).await
         && let Some(remote) = &p.remote_url
     {
@@ -609,7 +613,7 @@ async fn set_pr(
     let id = path.into_inner();
     let task = domain::load_task(&state, &id).await?;
     require(&state.db, &task.workspace_id, &user.id, "member").await?;
-    sqlx::query("UPDATE tasks SET pr_url = ?, pr_state = COALESCE(pr_state, 'open') WHERE id = ?")
+    sqlx::query("UPDATE tasks SET pr_url = ?, pr_state = 'open', merge_commit = NULL WHERE id = ?")
         .bind(&body.pr_url)
         .bind(&id)
         .execute(&state.db)
@@ -676,6 +680,159 @@ async fn list_deliveries(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct PushReq {
+    delivery_id: Option<String>,
+}
+
+/// 审核阶段手动推送分支，并返回 PR/MR 创建页链接。
+async fn push_branch(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<PushReq>,
+) -> ApiResult<HttpResponse> {
+    let id = path.into_inner();
+    let task = domain::load_task(&state, &id).await?;
+    require(&state.db, &task.workspace_id, &user.id, "member").await?;
+    if task.status != "review" {
+        return Err(ApiError::conflict("仅审核中的任务可以推送交付分支"));
+    }
+
+    let delivery = match &body.delivery_id {
+        Some(delivery_id) => Some(
+            sqlx::query_as::<_, Delivery>("SELECT * FROM deliveries WHERE id = ? AND task_id = ?")
+                .bind(delivery_id)
+                .bind(&id)
+                .fetch_optional(&state.db)
+                .await?
+                .ok_or_else(|| ApiError::not_found("交付项不存在"))?,
+        ),
+        None => None,
+    };
+    let project_id = delivery
+        .as_ref()
+        .map(|d| d.project_id.clone())
+        .or_else(|| task.project_id.clone())
+        .ok_or_else(|| ApiError::bad_request("任务没有关联项目，无法推送"))?;
+    let project = crate::server::api::projects::load_project(&state, &project_id).await?;
+    let remote = project
+        .remote_url
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ApiError::bad_request("项目未配置远程仓库，无法推送"))?;
+    let branch = delivery
+        .as_ref()
+        .and_then(|d| d.branch.clone())
+        .or_else(|| task.branch.clone())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| ApiError::bad_request("交付分支不存在，无法推送"))?;
+    let pr_url = crate::git::pr_create_url(&remote, &branch, &project.default_branch)
+        .ok_or_else(|| ApiError::bad_request("无法从远程地址生成 PR/MR 创建链接"))?;
+    let stage_key = delivery.as_ref().map(|d| d.node_key.as_str());
+    let run = if let Some(key) = stage_key {
+        sqlx::query_as::<_, Run>(
+            "SELECT * FROM runs WHERE task_id = ? AND stage_key = ? AND status = 'finished' ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(&id)
+        .bind(key)
+        .fetch_optional(&state.db)
+        .await?
+    } else {
+        sqlx::query_as::<_, Run>(
+            "SELECT * FROM runs WHERE task_id = ? AND status = 'finished' ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(&id)
+        .fetch_optional(&state.db)
+        .await?
+    };
+
+    if let Some(run) = &run {
+        if run.node_id == "local" {
+            let workdir = crate::server::gitflow::execution_workdir(
+                &state,
+                &task,
+                run.stage_key.as_deref(),
+                Some(&project),
+            );
+            crate::git::push_to(&workdir, &remote, &branch).await?;
+        } else {
+            let push_spec = crate::runner::PushSpec {
+                run_id: run.id.clone(),
+                task_id: task.id.clone(),
+                stage_key: run.stage_key.clone(),
+                project: Some(crate::runner::ProjectSpec {
+                    project_id: project.id.clone(),
+                    kind: project.kind.clone(),
+                    remote_url: project.remote_url.clone(),
+                    local_path: project.local_path.clone(),
+                    default_branch: project.default_branch.clone(),
+                }),
+                use_worktree: task.use_worktree != 0,
+                branch: branch.clone(),
+            };
+            let result = state
+                .nodes
+                .push(&run.node_id, push_spec)
+                .await
+                .ok_or_else(|| ApiError::conflict("执行节点已离线，无法推送"))?;
+            result.map_err(ApiError::bad_request)?;
+        }
+    } else {
+        let workdir =
+            crate::server::gitflow::execution_workdir(&state, &task, stage_key, Some(&project));
+        crate::git::push_to(&workdir, &remote, &branch).await?;
+    }
+
+    if let Some(delivery) = &delivery {
+        sqlx::query("UPDATE deliveries SET pr_url = ?, pr_state = 'open' WHERE id = ?")
+            .bind(&pr_url)
+            .bind(&delivery.id)
+            .execute(&state.db)
+            .await?;
+        let local_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM deliveries WHERE task_id = ? AND COALESCE(pr_state, 'local') = 'local'",
+        )
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
+        let task_state = if local_count == 0 { "open" } else { "local" };
+        sqlx::query("UPDATE tasks SET pr_state = ? WHERE id = ?")
+            .bind(task_state)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    } else {
+        sqlx::query("UPDATE tasks SET pr_url = ?, pr_state = 'open' WHERE id = ?")
+            .bind(&pr_url)
+            .bind(&id)
+            .execute(&state.db)
+            .await?;
+    }
+    events::append(
+        &state.db,
+        &state.broadcast,
+        &id,
+        "pr.linked",
+        &format!("user:{}", user.id),
+        None,
+        json!({ "deliveryId": body.delivery_id, "prUrl": pr_url, "prState": "open", "pushed": true }),
+    )
+    .await?;
+    let deliveries = sqlx::query_as::<_, Delivery>(
+        "SELECT * FROM deliveries WHERE task_id = ? ORDER BY created_at",
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "prUrl": pr_url,
+        "task": domain::load_task(&state, &id).await?,
+        "deliveries": deliveries,
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct DeliveryReq {
     delivery_id: String,
     pr_url: String,
@@ -691,11 +848,23 @@ async fn set_delivery(
     let task = domain::load_task(&state, &id).await?;
     require(&state.db, &task.workspace_id, &user.id, "member").await?;
     let res = sqlx::query(
-        "UPDATE deliveries SET pr_url = ?, pr_state = COALESCE(pr_state, 'open') WHERE id = ? AND task_id = ?",
+        "UPDATE deliveries SET pr_url = ?, pr_state = 'open', merge_commit = NULL WHERE id = ? AND task_id = ?",
     ).bind(&body.pr_url).bind(&body.delivery_id).bind(&id).execute(&state.db).await?;
     if res.rows_affected() == 0 {
         return Err(ApiError::not_found("交付项不存在"));
     }
+    let local_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM deliveries WHERE task_id = ? AND COALESCE(pr_state, 'local') = 'local'",
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
+    let task_state = if local_count == 0 { "open" } else { "local" };
+    sqlx::query("UPDATE tasks SET pr_state = ? WHERE id = ?")
+        .bind(task_state)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
     events::append(
         &state.db,
         &state.broadcast,
@@ -703,7 +872,7 @@ async fn set_delivery(
         "pr.linked",
         &format!("user:{}", user.id),
         None,
-        json!({ "deliveryId": body.delivery_id, "prUrl": body.pr_url }),
+        json!({ "deliveryId": body.delivery_id, "prUrl": body.pr_url, "prState": "open" }),
     )
     .await?;
     let rows = sqlx::query_as::<_, crate::server::models::Delivery>(
@@ -765,6 +934,7 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
         .route("/tasks/{id}/cancel-run", web::post().to(cancel_run))
         .route("/tasks/{id}/pull-request", web::get().to(get_pr))
         .route("/tasks/{id}/pull-request", web::post().to(set_pr))
+        .route("/tasks/{id}/push", web::post().to(push_branch))
         .route("/tasks/{id}/deliveries", web::get().to(list_deliveries))
         .route("/tasks/{id}/deliveries", web::post().to(set_delivery))
         .route("/tasks/{id}/rewind", web::post().to(rewind))

@@ -1,4 +1,4 @@
-//! git 交付流：任务隔离 worktree、完成→push→PR/MR（git 原生）、合并检测、工作流交付。
+//! git 交付流：任务工作区隔离、完成提交、审核手动推送 PR/MR、合并检测与工作流交付。
 use crate::git;
 use crate::runner::RunOutcome;
 use crate::server::SharedState;
@@ -14,17 +14,44 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
-/// 为节点准备隔离工作区（本地执行）。
+/// 为节点准备工作区；use_worktree 为 false 时直接切换项目目录中的任务分支。
 pub async fn prepare_workspace(
     state: &SharedState,
     project: Option<&Project>,
     workdir: &std::path::Path,
     branch: &str,
     base: Option<&str>,
+    use_worktree: bool,
+    task_id: &str,
 ) -> ApiResult<PathBuf> {
     let base_branch = base
         .or_else(|| project.map(|p| p.default_branch.as_str()))
         .unwrap_or("main");
+    if !use_worktree {
+        return match project {
+            Some(p) if p.kind == "git" => {
+                let repo = git::checkout_dir(&state.data_dir, &p.id);
+                git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
+                git::prepare_shared_checkout(&repo, branch, base_branch).await?;
+                Ok(repo)
+            }
+            Some(p) => {
+                let lp = std::path::PathBuf::from(p.local_path.clone().unwrap_or_default());
+                if git::is_repo(&lp).await {
+                    git::prepare_shared_checkout(&lp, branch, base_branch).await?;
+                }
+                Ok(lp)
+            }
+            None => {
+                let dir = state.data_dir.join("workspaces").join(task_id);
+                tokio::fs::create_dir_all(&dir).await?;
+                if !git::is_repo(&dir).await {
+                    git::init_repo(&dir).await?;
+                }
+                Ok(dir)
+            }
+        };
+    }
     match project {
         Some(p) if p.kind == "git" => {
             let repo = git::checkout_dir(&state.data_dir, &p.id);
@@ -51,6 +78,26 @@ pub async fn prepare_workspace(
     Ok(workdir.to_path_buf())
 }
 
+/// 计算 Run 实际使用的目录，交付与手动推送必须与执行时保持一致。
+pub fn execution_workdir(
+    state: &SharedState,
+    task: &Task,
+    stage_key: Option<&str>,
+    project: Option<&Project>,
+) -> PathBuf {
+    if task.use_worktree != 0 {
+        return match stage_key {
+            Some(key) => git::stage_worktree_dir(&state.data_dir, &task.id, key),
+            None => git::worktree_dir(&state.data_dir, &task.id),
+        };
+    }
+    match project {
+        Some(p) if p.kind == "git" => git::checkout_dir(&state.data_dir, &p.id),
+        Some(p) => PathBuf::from(p.local_path.clone().unwrap_or_default()),
+        None => state.data_dir.join("workspaces").join(&task.id),
+    }
+}
+
 pub struct Completion {
     pub pushed: bool,
     pub head: Option<String>,
@@ -66,42 +113,28 @@ pub(crate) async fn project_lock(state: &SharedState, project_id: &str) -> Arc<M
         .clone()
 }
 
-/// 本地完成：commit + push + 推导 PR/MR 创建链接。
+/// 本地完成：只提交变更；是否推送由审核阶段人工决定。
 pub async fn complete_local(
     task: &Task,
-    project: Option<&Project>,
+    _project: Option<&Project>,
     workdir: &std::path::Path,
-    branch: &str,
+    _branch: &str,
 ) -> anyhow::Result<Completion> {
-    let head = git::commit_all(workdir, &format!("fux(task): {}", task.title)).await?;
-    let base = project
-        .map(|p| p.default_branch.clone())
-        .unwrap_or_else(|| "main".into());
-    // 只推送模板中显式配置的远端。本地项目即使底层仓库带有 origin，
-    // 也应按本地交付处理，避免把任务分支意外推到外部仓库。
-    let remote = project
-        .and_then(|p| p.remote_url.clone())
-        .filter(|r| !r.is_empty());
-    match remote {
-        Some(r) => {
-            git::push(workdir, branch).await?;
-            Ok(Completion {
-                pushed: true,
-                head,
-                pr_url: git::pr_create_url(&r, branch, &base),
-                pr_state: "open".into(),
-            })
-        }
-        None => {
-            // 无 remote：本地合并模式（唯一例外，批准需 admin 人工确认）
-            Ok(Completion {
-                pushed: false,
-                head,
-                pr_url: None,
-                pr_state: "local".into(),
-            })
-        }
+    if !git::is_repo(workdir).await {
+        return Ok(Completion {
+            pushed: false,
+            head: None,
+            pr_url: None,
+            pr_state: "local".into(),
+        });
     }
+    let head = git::commit_all(workdir, &format!("fux(task): {}", task.title)).await?;
+    Ok(Completion {
+        pushed: false,
+        head,
+        pr_url: None,
+        pr_state: "local".into(),
+    })
 }
 
 /// Run 结束后的统一处置（本地与远程共用）。
@@ -176,7 +209,7 @@ async fn finish_inner(
         tracing::debug!("忽略已删除任务 {} 的 Run {run_id} 结束回调", run.task_id);
         return Ok(());
     };
-    // 工作流：先完成本节点交付（commit/push），再落 Run 状态，避免 DAG 引擎提前收敛
+    // 工作流：先完成本节点交付（commit），再落 Run 状态，避免 DAG 引擎提前收敛
     if task.workflow_id.is_some() {
         let head_from_remote = remote.as_ref().and_then(|(_, h)| h.clone());
         if outcome.status != "finished" {
@@ -195,10 +228,8 @@ async fn finish_inner(
                     Some(pid) => projects::load_project(state, pid).await.ok(),
                     None => None,
                 };
-                let workdir = match &run.stage_key {
-                    Some(key) => git::stage_worktree_dir(&state.data_dir, &task.id, key),
-                    None => git::run_worktree_dir(&state.data_dir, &task.id, run_id),
-                };
+                let workdir =
+                    execution_workdir(state, &task, run.stage_key.as_deref(), project.as_ref());
                 local_workdir = Some(workdir.clone());
                 let branch = run.branch.clone().unwrap_or_default();
                 match complete_local(&task, project.as_ref(), &workdir, &branch).await {
@@ -265,24 +296,28 @@ async fn finish_inner(
 
     match outcome.status.as_str() {
         "finished" => {
-            // 完成交付：commit/push/PR
+            // 完成交付：先提交到本地分支，推送由审核阶段决定
             let completion = match remote {
                 Some((pushed, head)) => Completion {
                     pushed,
                     head,
-                    pr_url: project
-                        .as_ref()
-                        .and_then(|p| p.remote_url.as_deref())
-                        .and_then(|r| {
-                            git::pr_create_url(
-                                r,
-                                task.branch.as_deref().unwrap_or(""),
-                                &project
-                                    .as_ref()
-                                    .map(|p| p.default_branch.clone())
-                                    .unwrap_or_else(|| "main".into()),
-                            )
-                        }),
+                    pr_url: if pushed {
+                        project
+                            .as_ref()
+                            .and_then(|p| p.remote_url.as_deref())
+                            .and_then(|r| {
+                                git::pr_create_url(
+                                    r,
+                                    task.branch.as_deref().unwrap_or(""),
+                                    &project
+                                        .as_ref()
+                                        .map(|p| p.default_branch.clone())
+                                        .unwrap_or_else(|| "main".into()),
+                                )
+                            })
+                    } else {
+                        None
+                    },
                     pr_state: if pushed {
                         "open".into()
                     } else {
@@ -290,7 +325,7 @@ async fn finish_inner(
                     },
                 },
                 None => {
-                    let wt = git::worktree_dir(&state.data_dir, &task.id);
+                    let wt = execution_workdir(state, &task, None, project.as_ref());
                     let branch = task.branch.clone().unwrap_or_else(|| {
                         format!("fux/task-{}", &task.id[..8.min(task.id.len())])
                     });
@@ -303,7 +338,7 @@ async fn finish_inner(
                                 "blocked",
                                 &actor,
                                 MoveOpts {
-                                    reason: Some(format!("交付失败（git push/认证？）: {e:#}")),
+                                    reason: Some(format!("交付失败（git commit？）: {e:#}")),
                                     ..Default::default()
                                 },
                             )
@@ -331,7 +366,7 @@ async fn finish_inner(
                 &task.workspace_id,
                 "review",
                 Some(&task.id),
-                &format!("任务「{}」已完成，等待审核（PR/MR）", task.title),
+                &format!("任务「{}」已完成，等待审核", task.title),
             )
             .await;
         }
@@ -539,7 +574,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_project_does_not_push_origin() {
+    async fn completion_does_not_push_until_review() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -562,10 +597,10 @@ mod tests {
         let project = Project {
             id: "p1".into(),
             workspace_id: "w1".into(),
-            name: "本地项目".into(),
-            kind: "local".into(),
-            remote_url: None,
-            local_path: Some(repo.to_string_lossy().to_string()),
+            name: "远程项目".into(),
+            kind: "git".into(),
+            remote_url: Some(missing_remote.to_string_lossy().to_string()),
+            local_path: None,
             default_branch: "main".into(),
             created_at: String::new(),
         };
@@ -587,6 +622,7 @@ mod tests {
             workflow_id: None,
             workflow_inputs: "{}".into(),
             workflow_snapshot: "{}".into(),
+            use_worktree: 1,
             branch: None,
             pr_url: None,
             pr_state: None,
@@ -609,7 +645,10 @@ mod tests {
         let completion = complete_local(&task, Some(&project), &repo, "fux/test")
             .await
             .unwrap();
-        assert!(!completion.pushed, "本地项目不应推送 worktree 的 origin");
+        assert!(
+            !completion.pushed,
+            "完成交付时不应自动推送，应等待审核阶段选择"
+        );
         assert_eq!(completion.pr_state, "local");
     }
 

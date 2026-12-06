@@ -59,6 +59,9 @@ pub struct RunSpec {
     pub resume_session_id: Option<String>,
     /// 远程节点据此自行检出仓库/准备 worktree
     pub project: Option<ProjectSpec>,
+    /// 是否创建独立 worktree；false 时直接使用项目目录
+    #[serde(default = "default_use_worktree")]
+    pub use_worktree: bool,
     pub branch: String,
     /// 分支起点（工作流：同项目上游分支）；None 用项目默认分支
     #[serde(default)]
@@ -71,6 +74,22 @@ pub struct RunSpec {
     /// 需要检出到 .fux/upstream/<key> 的上游产物
     #[serde(default)]
     pub upstream: Vec<UpstreamSpec>,
+}
+
+fn default_use_worktree() -> bool {
+    true
+}
+
+/// 审核阶段请求远程节点推送已完成 Run 的工作区分支。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSpec {
+    pub run_id: String,
+    pub task_id: String,
+    pub stage_key: Option<String>,
+    pub project: Option<ProjectSpec>,
+    pub use_worktree: bool,
+    pub branch: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

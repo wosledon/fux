@@ -112,6 +112,7 @@ pub struct Task {
     pub workflow_id: Option<String>,
     pub workflow_inputs: String,
     pub workflow_snapshot: String,
+    pub use_worktree: i64,
     pub branch: Option<String>,
     pub pr_url: Option<String>,
     pub pr_state: Option<String>,

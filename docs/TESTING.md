@@ -2,13 +2,14 @@
 
 本文只写「怎么跑、怎么加」；功能需求见 [PRD.md](PRD.md)，命令速查见 [AGENTS.md](../AGENTS.md)。
 
-## 现有测试（共 54 个：28 单元 + 26 集成）
+## 现有测试（共 61 个：32 单元 + 29 集成）
 
 | 位置                       | 名称                                             | 覆盖                                                                                 |
 | -------------------------- | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
 | `tests/api.rs`             | `auth_workspace_and_rbac`                        | 建卡 / 非法转移 409 / 用户认领 403 / 邀请码一次性 / member 越权 403 / 事件 seq 递增 |
 | `tests/api.rs`             | `review_rework_archive_loop`                     | 未合并批准 409 → `manualConfirm` → 评论返工 → 置 merged 后批准 → 归档                |
-| `tests/api.rs`             | `e2e_mock_agent_delivery`                        | 真实拉起 mock agent：认领 → 时间线事件 → git 提交 → 审核中                          |
+| `tests/api.rs`             | `e2e_mock_agent_delivery`                        | 真实拉起 mock agent：项目目录执行 → 时间线事件 → git 提交 → 审核中                  |
+| `tests/api.rs`             | `review_push_updates_delivery_and_returns_create_url` | 审核阶段手动推送交付分支、更新交付状态并返回 PR/MR 创建页链接               |
 | `tests/api.rs`             | `e2e_interrupt_retry_then_block`                 | 中断自动重试 2 次后阻塞                                                            |
 | `tests/api.rs`             | `watchdog_loop_trip`                             | 10 次相同工具调用触发质量阀熔断                                                   |
 | `tests/api.rs`             | `assistant_sessions_and_chat`                    | 助理无智能体拦截、多会话创建、SSE 流式对话、消息列表、重命名与删除                  |
@@ -31,12 +32,13 @@
 | `src/acp.rs`               | 单元测试                                         | ACP 配置项/模型目录、Qwen model 与 thought_level 识别                              |
 | `src/runner.rs`            | `qwen_effort_uses_reasoning_effort_flag`         | Qwen 1.0 推理强度通过 `--reasoning-effort` 启动参数注入                            |
 | `src/server/api/task_types.rs` | `task_types::tests`                           | 模板变量必填/选项/未知键校验与安全单次渲染                                        |
-| `src/git.rs`               | 单元测试                                         | PR/MR 链接推导、相对路径 worktree                                                  |
+| `src/git.rs`               | 单元测试                                         | PR/MR 链接推导、相对路径 worktree、共享目录任务分支切换                            |
 | `src/server/secrets.rs`    | `roundtrip`                                      | AES-256-GCM 加解密                                                                 |
 | `src/server/gitflow.rs`    | `summary_truncation_keeps_utf8_boundaries`        | 中文摘要按 UTF-8 边界截断                                                          |
 | `src/cmd/fux-runtime.rs`   | `runtime_config_round_trip`                      | 配对配置持久化与 `fux-runtime run` 重连前加载                                       |
 | `src/cmd/fux_mcp_tools.rs` | `exposes_workspace_management_tools`             | 内置 MCP 工具清单、必选工具与重名检查                                              |
 | `src/server/gitflow.rs`    | `finish_run_ignores_deleted_run`                 | 任务删除后迟到的 Run 结束回调被忽略                                                |
+| `src/server/gitflow.rs`    | `completion_does_not_push_until_review`          | 完成交付只提交，不自动推送远程分支                                                |
 
 ```powershell
 cargo fmt --all -- --check

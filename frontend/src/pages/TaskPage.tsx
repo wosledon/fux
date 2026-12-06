@@ -136,6 +136,7 @@ export default function TaskPage() {
   const [expandSignal, setExpandSignal] = useState<ExpandSignal>(null)
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
+  const [pushing, setPushing] = useState('')
   const [manualConfirm, setManualConfirm] = useState(false)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
@@ -283,6 +284,29 @@ export default function TaskPage() {
       toast(e.message, 'error')
     } finally {
       setBusy(false)
+    }
+  }
+  const pushAndOpen = async (deliveryId?: string) => {
+    const key = deliveryId || 'task'
+    if (pushing) return
+    setPushing(key)
+    const popup = window.open('', '_blank')
+    if (popup) popup.opener = null
+    try {
+      const result = await post<{ prUrl: string }>(`/tasks/${taskId}/push`, { deliveryId })
+      if (result.prUrl) {
+        if (popup) popup.location.href = result.prUrl
+        else window.open(result.prUrl, '_blank', 'noopener,noreferrer')
+      } else {
+        popup?.close()
+      }
+      toast('分支已推送，已打开 PR/MR 创建页', 'success')
+      refresh()
+    } catch (e: any) {
+      popup?.close()
+      toast(e.message, 'error')
+    } finally {
+      setPushing('')
     }
   }
   const sendComment = async () => {
@@ -523,6 +547,11 @@ export default function TaskPage() {
                     label={task.workflowName || data?.workflow?.name}
                   />
                 ) : null}
+                <Chip
+                  size="small"
+                  variant="outlined"
+                  label={task.useWorktree ? '独立 Worktree' : '项目目录'}
+                />
                 {task.prState && (
                   <Chip
                     size="small"
@@ -1141,7 +1170,11 @@ export default function TaskPage() {
                                 key={i}
                                 icon={<LinkOutlinedIcon sx={{ fontSize: 15 }} />}
                                 tone="primary"
-                                title="PR/MR 已就绪"
+                                title={
+                                  env?.payload?.prState === 'local' || !env?.payload?.pushed
+                                    ? '本地交付已记录'
+                                    : 'PR/MR 已就绪'
+                                }
                                 time={time}
                               >
                                 <Paper
@@ -1169,7 +1202,9 @@ export default function TaskPage() {
                                       sx={{ height: 20, fontSize: 10 }}
                                     />
                                     <Typography variant="caption" color="text.secondary">
-                                      等待合并
+                                      {env?.payload?.prState === 'local' || !env?.payload?.pushed
+                                        ? '等待审核'
+                                        : '等待合并'}
                                     </Typography>
                                   </Box>
                                   {env?.payload?.prUrl && (
@@ -1645,6 +1680,13 @@ export default function TaskPage() {
                       key={d.id}
                       d={d}
                       projectName={projects.find((p) => p.id === d.projectId)?.name || d.projectId}
+                      canPush={
+                        task.status === 'review' &&
+                        d.prState === 'local' &&
+                        !!projects.find((p) => p.id === d.projectId)?.remoteUrl
+                      }
+                      pushing={pushing === d.id}
+                      onPush={() => void pushAndOpen(d.id)}
                       onSaved={refresh}
                     />
                   ))}
@@ -1699,16 +1741,19 @@ export default function TaskPage() {
                       }
                     />
                   )}
-                  {!pr?.prUrl && pr?.createUrl && task.status === 'review' && (
-                    <MetaRow
-                      k="创建"
-                      v={
-                        <Link href={pr.createUrl} target="_blank" rel="noreferrer">
-                          从分支创建 PR/MR <OpenInNewIcon sx={{ fontSize: 12 }} />
-                        </Link>
-                      }
-                    />
-                  )}
+                  {task.status === 'review' &&
+                    task.prState === 'local' &&
+                    !!data?.project?.remoteUrl && (
+                      <Button
+                        size="small"
+                        variant="contained"
+                        startIcon={<OpenInNewIcon />}
+                        disabled={!!pushing}
+                        onClick={() => void pushAndOpen()}
+                      >
+                        {pushing === 'task' ? '正在推送…' : '推送并打开创建页'}
+                      </Button>
+                    )}
                   {task.mergeCommit && (
                     <MetaRow k="合并提交" v={<code>{task.mergeCommit.slice(0, 12)}</code>} />
                   )}
@@ -2588,10 +2633,16 @@ function MetaRow({ k, v }: { k: string; v: React.ReactNode }) {
 function DeliveryRow({
   d,
   projectName,
+  canPush,
+  pushing,
+  onPush,
   onSaved,
 }: {
   d: Delivery
   projectName: string
+  canPush: boolean
+  pushing: boolean
+  onPush: () => void
   onSaved: () => void
 }) {
   const toast = useToast()
@@ -2646,13 +2697,26 @@ function DeliveryRow({
         {d.nodeKey} · <code>{d.branch || '—'}</code>
       </Typography>
       {d.prState !== 'merged' && (
-        <Box sx={{ display: 'flex', gap: 0.75, mt: 1 }}>
+        <Box sx={{ display: 'flex', gap: 0.75, mt: 1, flexWrap: 'wrap' }}>
+          {canPush && (
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={<OpenInNewIcon />}
+              disabled={busy || pushing}
+              onClick={onPush}
+              sx={{ width: { xs: '100%', sm: 'auto' } }}
+            >
+              {pushing ? '正在推送…' : '推送并打开创建页'}
+            </Button>
+          )}
           <TextField
             size="small"
             fullWidth
             placeholder="粘贴 PR/MR 链接"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
+            sx={{ flex: '1 1 220px' }}
           />
           <Button
             size="small"

@@ -26,6 +26,8 @@ import {
   TextField,
   Tooltip,
   Typography,
+  Checkbox,
+  FormControlLabel,
 } from '@mui/material'
 
 import AddIcon from '@mui/icons-material/Add'
@@ -642,6 +644,7 @@ function RunDialog({
   const [tags, setTags] = useState('')
   const [priority, setPriority] = useState(0)
   const [typeId, setTypeId] = useState('')
+  const [useWorktree, setUseWorktree] = useState(true)
   const [typeValues, setTypeValues] = useState<Record<string, string>>({})
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(variables.map((variable) => [variable.key, variable.default || ''])),
@@ -699,6 +702,7 @@ function RunDialog({
         ],
         priority,
         variables: { ...typeValues, ...values },
+        useWorktree,
       })
       onCreated()
     } catch (e: any) {
@@ -859,6 +863,27 @@ function RunDialog({
                 value={tags}
                 onChange={(event) => setTags(event.target.value)}
               />
+              <Box sx={{ gridColumn: { xs: 'auto', sm: '1 / -1' } }}>
+                <FormControlLabel
+                  control={
+                    <Checkbox
+                      size="small"
+                      checked={useWorktree}
+                      onChange={(event) => setUseWorktree(event.target.checked)}
+                    />
+                  }
+                  label="创建独立 Worktree"
+                />
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mt: -0.5 }}
+                >
+                  {useWorktree
+                    ? '每个节点在独立工作区执行，避免并行任务相互影响。'
+                    : '直接使用项目目录；同一项目的并行节点会串行执行，并共享未提交变更。'}
+                </Typography>
+              </Box>
             </Box>
           </Box>
 

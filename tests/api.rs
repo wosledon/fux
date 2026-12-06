@@ -142,7 +142,7 @@ async fn auth_workspace_and_rbac() {
         auth(
             test::TestRequest::post()
                 .uri("/api/v1/tasks")
-                .set_json(json!({ "boardId": board, "title": "任务A", "content": "内容" })),
+                .set_json(json!({ "boardId": board, "title": "任务A", "content": "内容", "useWorktree": false })),
             &owner,
         ),
     )
@@ -150,6 +150,7 @@ async fn auth_workspace_and_rbac() {
     assert_eq!(s, 200);
     let tid = task["id"].as_str().unwrap().to_string();
     assert_eq!(task["status"], "planning");
+    assert_eq!(task["useWorktree"], 0, "发起选项应持久化到任务");
 
     // 非法转移：planning → done
     let (s, _) = call(
@@ -424,7 +425,7 @@ async fn e2e_mock_agent_delivery() {
     let aid = agent["id"].as_str().unwrap().to_string();
 
     let (_, task) = call(&app, auth(test::TestRequest::post().uri("/api/v1/tasks")
-        .set_json(json!({ "boardId": board, "title": "端到端任务", "content": "请写一个文件", "projectId": pid, "assigneeAgentId": aid })), &owner)).await;
+        .set_json(json!({ "boardId": board, "title": "端到端任务", "content": "请写一个文件", "projectId": pid, "assigneeAgentId": aid, "useWorktree": false })), &owner)).await;
     let tid = task["id"].as_str().unwrap().to_string();
     call(
         &app,
@@ -478,9 +479,23 @@ async fn e2e_mock_agent_delivery() {
     assert!(pos("pr.linked") < kinds.len());
     assert!(kinds.contains(&"task.moved"));
 
-    // worktree 中确有 mock 产出且已提交
-    let wt = fux::git::worktree_dir(&ctx.state.data_dir, &tid);
-    assert!(wt.join("demo.txt").exists(), "mock 应写入 demo.txt");
+    // 选择项目目录执行时，mock 产出直接落在原仓库，且不创建 worktree
+    let wt = repo.clone();
+    assert!(wt.join("demo.txt").exists(), "mock 应写入项目目录 demo.txt");
+    assert!(
+        !fux::git::worktree_dir(&ctx.state.data_dir, &tid).exists(),
+        "不使用 worktree 时不应创建隔离目录"
+    );
+    let current_branch = std::process::Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&current_branch.stdout).trim(),
+        t.branch.as_deref().unwrap(),
+        "项目目录应切换到任务分支"
+    );
     let log = std::process::Command::new("git")
         .args(["log", "--oneline"])
         .current_dir(&wt)
@@ -515,6 +530,180 @@ async fn e2e_mock_agent_delivery() {
     .await;
     assert_eq!(s, 200);
     assert_eq!(v["status"], "ready");
+}
+
+/// 审核阶段手动推送工作流交付分支，并返回 PR/MR 创建页链接。
+#[actix_web::test]
+async fn review_push_updates_delivery_and_returns_create_url() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "push-owner").await;
+    let (ws, board) = create_ws(&app, &owner).await;
+    let git = |args: &[&str], dir: Option<&std::path::Path>| {
+        let mut command = std::process::Command::new("git");
+        command.args(args);
+        if let Some(dir) = dir {
+            command.current_dir(dir);
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    };
+
+    let bare = ctx._dir.path().join("push-remote.git");
+    git(&["init", "--bare", &bare.to_string_lossy()], None);
+    let seed = ctx._dir.path().join("push-seed");
+    std::fs::create_dir_all(&seed).unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.email", "test@example.com"],
+        vec!["config", "user.name", "test"],
+    ] {
+        git(&args, Some(&seed));
+    }
+    std::fs::write(seed.join("README.md"), "demo").unwrap();
+    git(&["add", "-A"], Some(&seed));
+    git(&["commit", "-m", "init"], Some(&seed));
+    git(
+        &["remote", "add", "origin", &bare.to_string_lossy()],
+        Some(&seed),
+    );
+    git(&["push", "-u", "origin", "main"], Some(&seed));
+
+    let (_, project) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/projects"))
+                .set_json(json!({
+                    "name": "远程项目",
+                    "kind": "git",
+                    "remoteUrl": "https://github.com/example/fux-test.git"
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    let pid = project["id"].as_str().unwrap().to_string();
+    let (_, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/tasks")
+                .set_json(json!({ "boardId": board, "title": "手动推送", "projectId": pid })),
+            &owner,
+        ),
+    )
+    .await;
+    let tid = task["id"].as_str().unwrap().to_string();
+    let branch = task["branch"].as_str().unwrap().to_string();
+    assert_eq!(task["useWorktree"], 1, "未填写时应默认创建独立 worktree");
+    fux::server::domain::move_task(&ctx.state, &tid, "ready", "system", Default::default())
+        .await
+        .unwrap();
+    fux::server::domain::move_task(
+        &ctx.state,
+        &tid,
+        "in_progress",
+        "system",
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    fux::server::domain::move_task(&ctx.state, &tid, "review", "system", Default::default())
+        .await
+        .unwrap();
+
+    let workdir = fux::git::stage_worktree_dir(&ctx.state.data_dir, &tid, "dev");
+    std::fs::create_dir_all(&workdir).unwrap();
+    for args in [
+        vec!["init", "-b", "main"],
+        vec!["config", "user.email", "test@example.com"],
+        vec!["config", "user.name", "test"],
+    ] {
+        git(&args, Some(&workdir));
+    }
+    std::fs::write(workdir.join("demo.txt"), "ready to push").unwrap();
+    git(&["add", "-A"], Some(&workdir));
+    git(&["commit", "-m", "delivery"], Some(&workdir));
+    git(&["checkout", "-b", &branch], Some(&workdir));
+    git(
+        &["remote", "add", "origin", &bare.to_string_lossy()],
+        Some(&workdir),
+    );
+    git(
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.to_string_lossy()),
+            "https://github.com/example/fux-test.git",
+        ],
+        Some(&workdir),
+    );
+
+    let run_id = fux::new_id();
+    sqlx::query(
+        "INSERT INTO runs (id, task_id, agent_id, node_id, stage, stage_key, project_id, branch, status, started_at, ended_at) \
+         VALUES (?,?,?,?,0,'dev',?,?,'finished',?,?)",
+    )
+    .bind(&run_id)
+    .bind(&tid)
+    .bind("cli-mock")
+    .bind("local")
+    .bind(&pid)
+    .bind(&branch)
+    .bind(fux::now())
+    .bind(fux::now())
+    .execute(&ctx.state.db)
+    .await
+    .unwrap();
+    let delivery_id = fux::new_id();
+    sqlx::query(
+        "INSERT INTO deliveries (id, task_id, project_id, node_key, branch, pr_state) VALUES (?,?,?,'dev',?,'local')",
+    )
+    .bind(&delivery_id)
+    .bind(&tid)
+    .bind(&pid)
+    .bind(&branch)
+    .execute(&ctx.state.db)
+    .await
+    .unwrap();
+
+    let (s, result) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/tasks/{tid}/push"))
+                .set_json(json!({ "deliveryId": delivery_id })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{result}");
+    assert_eq!(
+        result["prUrl"].as_str().unwrap(),
+        format!("https://github.com/example/fux-test/compare/main...{branch}?expand=1")
+    );
+    assert_eq!(result["task"]["prState"], "open");
+    assert_eq!(result["deliveries"][0]["prState"], "open");
+    let remote_head = git(
+        &[
+            "--git-dir",
+            &bare.to_string_lossy(),
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{branch}"),
+        ],
+        None,
+    );
+    assert!(
+        !String::from_utf8_lossy(&remote_head.stdout)
+            .trim()
+            .is_empty()
+    );
 }
 
 /// 工作流：DAG 校验、两节点自动推进、多节点 Run、交付、返工。
@@ -637,7 +826,8 @@ async fn workflow_dag_run_and_rewind() {
                     "title": "实现 {{goal}}",
                     "content": "模式：{{mode}}",
                     "tags": ["wf-{{mode}}"],
-                    "variables": { "goal": "登录" }
+                    "variables": { "goal": "登录" },
+                    "useWorktree": false
                 })),
             &owner,
         ),
@@ -649,6 +839,7 @@ async fn workflow_dag_run_and_rewind() {
     assert_eq!(task["title"], "实现 登录");
     assert_eq!(task["content"], "模式：fast");
     assert_eq!(task["tags"].as_str(), Some(r#"["wf-fast"]"#));
+    assert_eq!(task["useWorktree"], 0, "工作流发起选项应持久化到任务");
     let saved_inputs: serde_json::Value =
         serde_json::from_str(task["workflowInputs"].as_str().unwrap()).unwrap();
     assert_eq!(saved_inputs["goal"], "登录");
@@ -703,6 +894,10 @@ async fn workflow_dag_run_and_rewind() {
     assert_eq!(deliveries.len(), 1, "同项目汇点应生成一条交付");
     assert_eq!(deliveries[0].node_key, "dev");
     assert_eq!(deliveries[0].pr_state.as_deref(), Some("local"));
+    assert!(
+        !fux::git::stage_worktree_dir(&ctx.state.data_dir, &tid, "dev").exists(),
+        "选择项目目录执行时不应创建工作流节点 worktree"
+    );
 
     let events = fux::server::events::list_after(&ctx.state.db, &tid, 0)
         .await
@@ -1629,6 +1824,7 @@ async fn runner_resumes_acp_session_when_supported() {
             context_summary: String::new(),
             resume_session_id: resume.map(str::to_string),
             project: None,
+            use_worktree: true,
             branch: "fux/test".into(),
             base_branch: None,
             stage_key: String::new(),
@@ -2692,7 +2888,7 @@ async fn task_type_defaults_and_variables_drive_instantiation() {
         auth(
             test::TestRequest::post()
                 .uri(&format!("/api/v1/task-types/{type_id}/instantiate"))
-                .set_json(json!({ "variables": { "title": "登录", "severity": "p1" } })),
+                .set_json(json!({ "variables": { "title": "登录", "severity": "p1" }, "useWorktree": false })),
             &owner,
         ),
     )
@@ -2705,6 +2901,7 @@ async fn task_type_defaults_and_variables_drive_instantiation() {
     assert_eq!(task["priority"], 2);
     assert_eq!(task["assigneeAgentId"], agent["id"]);
     assert_eq!(task["laneId"], ready_lane);
+    assert_eq!(task["useWorktree"], 0, "任务类型实例化应保留发起选项");
     let tags: Vec<String> = serde_json::from_str(task["tags"].as_str().unwrap()).unwrap();
     assert_eq!(tags, vec!["template", "bug"]);
 }
@@ -2864,7 +3061,8 @@ async fn workflow_run_applies_task_type_template() {
                 ))
                 .set_json(json!({
                     "typeId": task_type["id"],
-                    "variables": { "topic": "登录", "goal": "完成认证" }
+                    "variables": { "topic": "登录", "goal": "完成认证" },
+                    "useWorktree": false
                 })),
             &owner,
         ),
@@ -2875,6 +3073,7 @@ async fn workflow_run_applies_task_type_template() {
     assert_eq!(task["content"], "目标 完成认证\n主题 登录");
     assert_eq!(task["projectId"], project["id"]);
     assert_eq!(task["priority"], 2);
+    assert_eq!(task["useWorktree"], 0, "工作流叠加任务类型时应保留发起选项");
     let tags: Vec<String> = serde_json::from_str(task["tags"].as_str().unwrap()).unwrap();
     assert_eq!(tags, vec!["from-type"]);
 }

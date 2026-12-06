@@ -131,6 +131,34 @@ pub async fn prepare_worktree(
     Ok(())
 }
 
+/// 在现有仓库中切换或创建任务分支，供用户选择“不使用 worktree”时使用。
+pub async fn prepare_shared_checkout(repo_dir: &Path, branch: &str, base: &str) -> Result<()> {
+    let current = git(repo_dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .await
+        .unwrap_or_default();
+    if current == branch {
+        return Ok(());
+    }
+    let base_ref = if git_ok(
+        repo_dir,
+        &["rev-parse", "--verify", &format!("origin/{base}")],
+    )
+    .await
+    {
+        format!("origin/{base}")
+    } else if git_ok(repo_dir, &["rev-parse", "--verify", base]).await {
+        base.to_string()
+    } else {
+        "HEAD".to_string()
+    };
+    if git_ok(repo_dir, &["rev-parse", "--verify", branch]).await {
+        git(repo_dir, &["checkout", branch]).await?;
+    } else {
+        git(repo_dir, &["checkout", "-b", branch, &base_ref]).await?;
+    }
+    Ok(())
+}
+
 pub async fn remove_worktree(repo_dir: &Path, worktree_dir: &Path) {
     // 同 prepare_worktree：git 在 repo_dir 下解析参数，必须先转绝对路径。
     let wt = absolutize(worktree_dir);
@@ -157,10 +185,10 @@ pub async fn has_remote(dir: &Path) -> bool {
     git_ok(dir, &["remote", "get-url", "origin"]).await
 }
 
-pub async fn push(dir: &Path, branch: &str) -> Result<()> {
+pub async fn push_to(dir: &Path, remote: &str, branch: &str) -> Result<()> {
     let mut command = Command::new("git");
     command
-        .args(["push", "-u", "origin", branch])
+        .args(["push", remote, branch])
         .current_dir(dir)
         .kill_on_drop(true);
     let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())

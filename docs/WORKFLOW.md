@@ -55,11 +55,15 @@
 7. 泳道 id 唯一、名称不可为空；节点的 `laneId` 必须指向已定义泳道。泳道只影响展示和自动布局，不改变 DAG 执行语义。
 8. `workflow` 节点必须引用同工作区模板，禁止自引用和跨模板循环嵌套；被引用的模板不能直接删除。
 
-### 1.3 `tasks.workflow_snapshot`（实例快照）
+### 1.3 `tasks.use_worktree`（执行隔离）
+
+发起普通任务或工作流时由用户选择，默认 `1`。`1` 表示每个任务/节点创建独立 worktree；`0` 表示直接使用项目目录并切换到任务分支。共享目录按项目串行执行，避免并行节点同时修改同一工作区。
+
+### 1.4 `tasks.workflow_snapshot`（实例快照）
 
 发起任务时保存 `{ name, description, variables, lanes, stages }` JSON。`workflow` 节点会递归嵌入子工作流快照，保证模板编辑/删除不影响已有实例；发起变量按父子模板合并，同名变量以父模板定义优先。运行中的任务、任务详情、返工与收敛只读取快照；旧任务快照为空时回退读取当前模板。
 
-### 1.4 `runs`（节点执行实例）
+### 1.5 `runs`（节点执行实例）
 
 在 0001 基础上新增：
 
@@ -73,7 +77,7 @@
 
 `runs.status` 取值：`running / finished / failed / cancelled / skipped`（保留既有语义，新增 `skipped`）。
 
-### 1.4 `deliveries`（多项目交付）
+### 1.6 `deliveries`（多项目交付）
 
 | 列                                                | 说明                      |
 | ------------------------------------------------- | ------------------------- |
@@ -134,7 +138,7 @@ for 节点 in 模板顺序:
 
 1. 计算图的**汇点**（无下游的节点）。每个汇点按 `project_id`（空则任务主项目）生成一条 `deliveries`（取该汇点最新 succeeded run 的 `branch`）。
 2. 同项目多个汇点 → 多条交付。
-3. `pr_state`：任一交付的 project 有 remote → `open`，否则 `local`；任务 `branch` 写主项目汇点的分支（兼容旧 UI）。
+3. 交付完成后统一先写 `pr_state='local'`，不自动推送；任务 `branch` 写主项目汇点的分支（兼容旧 UI）。审核阶段可逐条推送并打开 PR/MR 创建页，再更新为 `open`。
 4. 在 `BEGIN IMMEDIATE` 事务内再次检查任务仍为 `in_progress`，写交付、`workflow.completed` 与 `move_task(review)`；并发推进只收敛一次。
 
 ### 2.5 返工、跳过与解除阻塞
@@ -184,6 +188,7 @@ for 节点 in 模板顺序:
 ## 5. 分支与产物
 
 - 分支：`fux/task-<id 前 8 位>/<nodeKey>`（`/` 分隔，天然按任务分组）。
+- 工作区：默认每个节点独立 worktree；发起时选择 `useWorktree=false` 则直接切换项目目录中的任务分支，同项目节点串行执行。
 - 起点：
   - 入口节点 + 有 `projectId` 的节点 → 该项目 `default_branch`。
   - 下游同项目且**恰好一个**同项目上游节点 → 从该上游分支创建（`git worktree add -b <branch> <dir> origin/<upstream>`；本地无 remote 时用本地分支名）。
@@ -228,8 +233,9 @@ for 节点 in 模板顺序:
 | GET    | `/workflows/{id}`               | 详情（含变量与节点定义）                                                    |
 | PATCH  | `/workflows/{id}`               | 更新（admin，提交完整 `variables + stages`）                                |
 | DELETE | `/workflows/{id}`               | 删除（admin）                                                               |
-| POST   | `/workflows/{id}/run`           | `{ title, content, projectId?, typeId?, priority?, tags?, variables? }` → 建 ready 任务 |
+| POST   | `/workflows/{id}/run`           | `{ title, content, projectId?, typeId?, priority?, tags?, variables?, useWorktree? }` → 建 ready 任务 |
 | GET    | `/tasks/{id}`                   | 增加 `workflow`、`deliveries` 字段                                          |
+| POST   | `/tasks/{id}/push`              | 审核阶段推送分支：`{ deliveryId? }` → 返回 `prUrl`、任务与交付状态        |
 | POST   | `/tasks/{id}/deliveries`        | 登记/回填交付 PR：`{ deliveryId, prUrl }`                                   |
 | POST   | `/tasks/{id}/check-merge`       | 逐条检测全部交付                                                            |
 | POST   | `/tasks/{id}/rewind`            | `{ fromStage }`：重置该节点及下游（admin，blocked/review 可用）             |
@@ -239,13 +245,13 @@ for 节点 in 模板顺序:
 
 ## 8. 前端
 
-- **工作流页** `/ws/:wsId/workflows`：最近实例、模板复制、模板列表、无限画布创建/编辑（节点坐标可正负、平移/缩放/适应画布；支持智能体节点、逻辑判断节点与子工作流节点、TRUE/FALSE 分支连线、普通依赖、按泳道自动布局；横向泳道用于划分阶段，节点可拖拽换道；子工作流可折叠为缩略概要或展开预览；节点属性编辑 key/名称/泳道/智能体/项目/`when`/重试上限/追加提示词，或条件与分支；侧栏维护泳道与发起变量）、动态「一句话发起」（标题 + 内容 + 父子变量 + 目标项目 + 标签 + 优先级）。
+- **工作流页** `/ws/:wsId/workflows`：最近实例、模板复制、模板列表、无限画布创建/编辑（节点坐标可正负、平移/缩放/适应画布；支持智能体节点、逻辑判断节点与子工作流节点、TRUE/FALSE 分支连线、普通依赖、按泳道自动布局；横向泳道用于划分阶段，节点可拖拽换道；子工作流可折叠为缩略概要或展开预览；节点属性编辑 key/名称/泳道/智能体/项目/`when`/重试上限/追加提示词，或条件与分支；侧栏维护泳道与发起变量）、动态「一句话发起」（标题 + 内容 + 父子变量 + 目标项目 + 标签 + 优先级 + 是否创建独立 Worktree）。
 - **看板**：任务卡显示工作流名 chip（`workflowName` 由前端用模板列表映射）。
 - **任务详情**：有 `workflowId` 时多一个「流程」页签：
   - 按层展示节点（依赖 → 下游），每节点 chip：`pending / running / succeeded / failed / skipped`；
   - 显示智能体、项目、轮次、耗时、`headSha`；
   - 操作：`从该节点返工`、`跳过`（仅智能体节点，admin）；条件节点显示判断式与 TRUE/FALSE 去向。
-- **审核侧栏**：按项目列出 `deliveries`（分支、PR 链接输入、状态、检测合并）；全部 merged 才启用「批准交付」。
+- **审核侧栏**：按项目列出 `deliveries`（分支、PR 链接输入、状态、检测合并）；本地交付显示「推送并打开创建页」，全部 merged 才启用「批准交付」。
 - 删除团队页与所有 team 引用。
 
 ## 9. 迁移与兼容
@@ -256,5 +262,6 @@ for 节点 in 模板顺序:
 - `0006_workflow_inputs.sql`：新增 `workflows.variables` 与 `tasks.workflow_inputs`，支持参数化发起。
 - `0009_workflow_snapshots.sql`：新增 `tasks.workflow_snapshot`，固定工作流实例定义。
 - `0011_workflow_lanes.sql`：新增 `workflows.lanes`，支持横向阶段泳道。
-- 非工作流任务完全走原路径：单 Run、任务级租约、`tasks.pr_url` 交付字段保持不变。
+- `0012_task_worktree_option.sql`：新增 `tasks.use_worktree`，支持发起时选择独立 worktree 或项目目录。
+- 非工作流任务仍走单 Run、任务级租约与 `tasks.pr_url` 交付字段；完成时只提交，推送由审核阶段决定。
 - 工作流任务的 `tasks.branch` 仅用于主项目汇点展示；真实分支在 `runs.branch` 与 `deliveries.branch`。
