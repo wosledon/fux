@@ -76,4 +76,10 @@ impl From<std::io::Error> for ApiError {
     }
 }
 
+impl From<reqwest::Error> for ApiError {
+    fn from(e: reqwest::Error) -> Self {
+        ApiError::new(StatusCode::BAD_GATEWAY, format!("外部请求失败: {e}"))
+    }
+}
+
 pub type ApiResult<T> = Result<T, ApiError>;

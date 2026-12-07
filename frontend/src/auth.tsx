@@ -6,6 +6,7 @@ interface AuthCtx {
   loading: boolean
   login: (username: string, password: string) => Promise<void>
   register: (username: string, password: string, displayName?: string) => Promise<void>
+  feishuExchange: (code: string) => Promise<void>
   logout: () => void
 }
 
@@ -41,11 +42,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(r.token)
     setUser(r.user)
   }
+  const feishuExchange = async (code: string) => {
+    const r = await post<{ token: string; user: User }>('/auth/feishu/exchange', { code })
+    setToken(r.token)
+    setUser(r.user)
+  }
   const logout = () => {
     setToken('')
     setUser(null)
     location.href = '/login'
   }
 
-  return <Ctx.Provider value={{ user, loading, login, register, logout }}>{children}</Ctx.Provider>
+  return (
+    <Ctx.Provider value={{ user, loading, login, register, feishuExchange, logout }}>
+      {children}
+    </Ctx.Provider>
+  )
 }

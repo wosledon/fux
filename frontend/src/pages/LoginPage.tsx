@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import {
   Alert,
   Box,
   Button,
+  Divider,
   IconButton,
   Tab,
   Tabs,
@@ -13,6 +15,8 @@ import {
 } from '@mui/material'
 import LightModeIcon from '@mui/icons-material/LightMode'
 import DarkModeIcon from '@mui/icons-material/DarkMode'
+import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutline'
+import { API, get } from '../api'
 import { useAuth } from '../auth'
 import { useColorMode } from '../ThemeModeProvider'
 import { Logo } from '../ui'
@@ -124,7 +128,7 @@ function FlowSchematic() {
 }
 
 export default function LoginPage() {
-  const { login, register } = useAuth()
+  const { login, register, feishuExchange } = useAuth()
   const { mode, toggleMode } = useColorMode()
   const nav = useNavigate()
   const [params] = useSearchParams()
@@ -134,6 +138,26 @@ export default function LoginPage() {
   const [displayName, setDisplayName] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const exchangedRef = useRef(false)
+  const nextParam = params.get('next')
+  const next = nextParam?.startsWith('/') && !nextParam.startsWith('//') ? nextParam : '/'
+  const feishuCode = params.get('feishu_code')
+  const feishuError = params.get('feishu_error')
+  const { data: feishuConfig } = useQuery({
+    queryKey: ['feishu-config'],
+    queryFn: () => get<{ enabled: boolean }>('/auth/feishu/config'),
+  })
+
+  useEffect(() => {
+    if (feishuError) setErr(feishuError)
+    if (!feishuCode || exchangedRef.current) return
+    exchangedRef.current = true
+    setBusy(true)
+    feishuExchange(feishuCode)
+      .then(() => nav(next, { replace: true }))
+      .catch((e: any) => setErr(e.message || '飞书登录失败'))
+      .finally(() => setBusy(false))
+  }, [feishuCode, feishuError, feishuExchange, nav, next])
 
   const submit = async () => {
     setErr('')
@@ -141,7 +165,7 @@ export default function LoginPage() {
     try {
       if (tab === 0) await login(username, password)
       else await register(username, password, displayName || undefined)
-      nav(params.get('next') || '/')
+      nav(next, { replace: true })
     } catch (e: any) {
       setErr(e.message)
     } finally {
@@ -341,6 +365,26 @@ export default function LoginPage() {
               {busy ? '请稍候…' : tab === 0 ? '进入工作台' : '注册并进入'}
             </Button>
           </Box>
+
+          {feishuConfig?.enabled && (
+            <Box sx={{ mt: 3 }}>
+              <Divider sx={{ mb: 2 }}>
+                <Typography variant="caption" color="text.secondary">
+                  或
+                </Typography>
+              </Divider>
+              <Button
+                variant="outlined"
+                size="large"
+                fullWidth
+                startIcon={<ChatBubbleOutlineIcon />}
+                href={`${API}/auth/feishu/login?next=${encodeURIComponent(next)}`}
+                sx={{ height: 44 }}
+              >
+                飞书登录
+              </Button>
+            </Box>
+          )}
 
           <Box
             sx={{

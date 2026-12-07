@@ -1,0 +1,4 @@
+# 复制为 fux.toml 后填写飞书网页应用凭据。
+[feishu]
+app_id = "cli_xxxxxxxxxxxx"
+app_secret = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"

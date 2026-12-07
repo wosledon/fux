@@ -10,6 +10,9 @@ pub struct User {
     #[serde(skip_serializing)]
     pub password_hash: String,
     pub display_name: String,
+    #[serde(skip_serializing)]
+    pub feishu_open_id: Option<String>,
+    pub avatar_url: Option<String>,
     pub created_at: String,
 }
 

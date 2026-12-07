@@ -22,6 +22,7 @@ const AssistantPage = lazy(() => import('./pages/AssistantPage'))
 const InboxPage = lazy(() => import('./pages/InboxPage'))
 const TaskPage = lazy(() => import('./pages/TaskPage'))
 const PairPage = lazy(() => import('./pages/PairPage'))
+const FeishuSetupPage = lazy(() => import('./pages/FeishuSetupPage'))
 
 function PageLoader() {
   return (
@@ -82,6 +83,14 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route
+        path="/feishu-setup"
+        element={
+          <LazyPage>
+            <FeishuSetupPage />
+          </LazyPage>
+        }
+      />
       <Route
         path="/pair"
         element={

@@ -61,6 +61,15 @@ $env:FUX_MASTER_KEY = "change-me-too"  # 密钥库加密，生产必设
 
 浏览器打开 http://localhost:8080 → 注册 → 新建工作区。开发前端时可单独运行 `cd frontend; npm run dev`。
 
+### 飞书登录
+
+1. 在飞书开放平台创建网页应用，启用网页登录。
+2. 复制 `fux.toml.example` 为 `fux.toml`，填写 `app_id` 和 `app_secret`。
+3. 重启控制面后，直接访问 `/feishu-setup`，复制页面展示的回调地址。
+4. 将回调地址填入飞书开放平台网页应用的「重定向 URL」配置。
+
+登录页会自动显示「飞书登录」。首次飞书授权会创建本地用户，之后按飞书 `open_id` 自动登录。
+
 ### 5 分钟演示（mock agent）
 
 1. **项目**页：添加本地目录项目（任意 git 仓库，或空目录自动 init）
@@ -129,6 +138,7 @@ cd frontend; npm run build   # tsc + vite + runtime 静态资源
 | FUX_ADDR       | 0.0.0.0:8080     | 监听地址                |
 | FUX_DATA_DIR   | ./data           | 数据/检出/worktree 目录 |
 | FUX_FRONTEND_DIR | ./frontend/dist | 前端静态目录            |
+| FUX_CONFIG_FILE | fux.toml | 配置文件路径 |
 | FUX_JWT_SECRET | dev 默认（告警） | JWT 签名                |
 | FUX_MASTER_KEY | dev 默认         | 密钥库加密              |
 | RUST_LOG       | info             | 日志级别                |

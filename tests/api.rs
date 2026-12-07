@@ -130,6 +130,64 @@ where
 }
 
 #[actix_web::test]
+async fn feishu_exchange_consumes_one_time_code() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let token = register(&app, "feishu-user").await;
+    let (s, me) = call(
+        &app,
+        auth(test::TestRequest::get().uri("/api/v1/me"), &token),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let user_id = me["id"].as_str().unwrap();
+
+    let (s, config) = call(
+        &app,
+        test::TestRequest::get().uri("/api/v1/auth/feishu/config"),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert!(config["enabled"].is_boolean());
+    assert!(
+        config["callbackUrl"]
+            .as_str()
+            .unwrap()
+            .ends_with("/api/v1/auth/feishu/callback")
+    );
+
+    let expires = (chrono::Utc::now() + chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string();
+    sqlx::query("INSERT INTO auth_codes (code, user_id, expires_at) VALUES ('feishu-code', ?, ?)")
+        .bind(user_id)
+        .bind(expires)
+        .execute(&ctx.state.db)
+        .await
+        .unwrap();
+
+    let (s, logged_in) = call(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/feishu/exchange")
+            .set_json(json!({ "code": "feishu-code" })),
+    )
+    .await;
+    assert_eq!(s, 200, "feishu exchange: {logged_in}");
+    assert_eq!(logged_in["user"]["id"], user_id);
+    assert!(!logged_in["token"].as_str().unwrap().is_empty());
+
+    let (s, _) = call(
+        &app,
+        test::TestRequest::post()
+            .uri("/api/v1/auth/feishu/exchange")
+            .set_json(json!({ "code": "feishu-code" })),
+    )
+    .await;
+    assert_eq!(s, 401, "一次性登录码不能重复使用");
+}
+
+#[actix_web::test]
 async fn auth_workspace_and_rbac() {
     let ctx = setup().await;
     let app = app!(ctx);
