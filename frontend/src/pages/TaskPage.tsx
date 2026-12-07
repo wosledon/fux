@@ -13,8 +13,6 @@ import {
   Divider,
   Alert,
   Paper,
-  Checkbox,
-  FormControlLabel,
   Dialog,
   DialogTitle,
   DialogContent,
@@ -1702,24 +1700,11 @@ export default function TaskPage() {
                     检测全部交付
                   </Button>
                   {task.status === 'review' && !deliveriesMerged && isAdmin && (
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          size="small"
-                          checked={manualConfirm}
-                          onChange={(e) => setManualConfirm(e.target.checked)}
-                        />
-                      }
-                      label={
-                        <Typography variant="caption">
-                          人工确认全部已合并（保留审计记录）
-                        </Typography>
-                      }
-                      sx={{
-                        alignItems: 'flex-start',
-                        mt: 0.25,
-                        '& .MuiCheckbox-root': { mt: -0.5 },
-                      }}
+                    <ManualConfirmControl
+                      checked={manualConfirm}
+                      onChange={setManualConfirm}
+                      title="人工确认全部交付已合并"
+                      description="仅管理员可用；确认后会保留完整审计记录。"
                     />
                   )}
                   {task.status === 'review' && !deliveriesMerged && !isAdmin && (
@@ -1769,22 +1754,11 @@ export default function TaskPage() {
                     检测合并状态
                   </Button>
                   {task.status === 'review' && task.prState !== 'merged' && isAdmin && (
-                    <FormControlLabel
-                      control={
-                        <Checkbox
-                          size="small"
-                          checked={manualConfirm}
-                          onChange={(e) => setManualConfirm(e.target.checked)}
-                        />
-                      }
-                      label={
-                        <Typography variant="caption">人工确认已合并（保留审计记录）</Typography>
-                      }
-                      sx={{
-                        alignItems: 'flex-start',
-                        mt: 0.25,
-                        '& .MuiCheckbox-root': { mt: -0.5 },
-                      }}
+                    <ManualConfirmControl
+                      checked={manualConfirm}
+                      onChange={setManualConfirm}
+                      title="人工确认交付已合并"
+                      description="仅管理员可用；确认后会保留完整审计记录。"
                     />
                   )}
                   {task.status === 'review' && task.prState !== 'merged' && !isAdmin && (
@@ -2626,6 +2600,91 @@ function MetaRow({ k, v }: { k: string; v: React.ReactNode }) {
       <Box sx={{ minWidth: 0, wordBreak: 'break-word', flexGrow: 1 }}>
         {typeof v === 'string' ? <Typography variant="body2">{v}</Typography> : v}
       </Box>
+    </Box>
+  )
+}
+
+function ManualConfirmControl({
+  checked,
+  onChange,
+  title,
+  description,
+}: {
+  checked: boolean
+  onChange: (checked: boolean) => void
+  title: string
+  description: string
+}) {
+  const theme = useTheme()
+  return (
+    <Box
+      role="checkbox"
+      aria-checked={checked}
+      tabIndex={0}
+      onClick={() => onChange(!checked)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          onChange(!checked)
+        }
+      }}
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 1.25,
+        m: 0,
+        mt: 0.25,
+        p: 1.25,
+        width: '100%',
+        borderRadius: 1.25,
+        border: '1px solid',
+        borderColor: checked ? 'success.main' : 'divider',
+        bgcolor: checked
+          ? alpha(theme.palette.success.main, theme.palette.mode === 'dark' ? 0.1 : 0.06)
+          : 'background.default',
+        cursor: 'pointer',
+        userSelect: 'none',
+        transition: 'border-color .15s, background-color .15s',
+        '&:hover': { borderColor: checked ? 'success.main' : 'text.secondary' },
+        '&:focus-visible': {
+          outline: '2px solid',
+          outlineColor: 'primary.main',
+          outlineOffset: 2,
+        },
+      }}
+    >
+      <Box
+        sx={{
+          width: 22,
+          height: 22,
+          flexShrink: 0,
+          display: 'grid',
+          placeItems: 'center',
+          color: checked ? 'success.main' : 'text.disabled',
+        }}
+      >
+        {checked ? (
+          <CheckCircleIcon sx={{ fontSize: 22 }} />
+        ) : (
+          <RadioButtonUncheckedIcon sx={{ fontSize: 22 }} />
+        )}
+      </Box>
+      <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+        <Typography variant="body2" fontWeight={650}>
+          {title}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.25 }}>
+          {description}
+        </Typography>
+      </Box>
+      {checked && (
+        <Chip
+          size="small"
+          color="success"
+          label="已确认"
+          sx={{ height: 20, fontSize: 10, flexShrink: 0 }}
+        />
+      )}
     </Box>
   )
 }

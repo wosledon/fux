@@ -44,6 +44,7 @@ import SmartToyIcon from '@mui/icons-material/SmartToy'
 import ChatBubbleOutlineIcon from '@mui/icons-material/ChatBubbleOutline'
 import HistoryIcon from '@mui/icons-material/History'
 import FolderOutlinedIcon from '@mui/icons-material/FolderOutlined'
+import CodeOutlinedIcon from '@mui/icons-material/CodeOutlined'
 import AccountTreeIcon from '@mui/icons-material/AccountTree'
 import InboxIcon from '@mui/icons-material/Inbox'
 import RocketLaunchIcon from '@mui/icons-material/RocketLaunch'
@@ -133,6 +134,17 @@ function CardBody({
     : undefined
   const type = task.typeId ? types.find((t) => t.id === task.typeId) : undefined
   const running = task.status === 'in_progress' && task.lastRunStatus === 'running'
+  const tags = parseJson<string[]>(task.tags, []).filter(Boolean)
+  const visibleTags = tags.slice(0, 3)
+  const prLabel =
+    task.prState === 'merged'
+      ? '已合并'
+      : task.prState === 'local'
+        ? '本地交付'
+        : task.prState
+          ? '待合并'
+          : undefined
+  const updatedLabel = task.updatedAt ? task.updatedAt.replace('T', ' ').slice(5, 16) : ''
   return (
     <>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.6, mb: 0.5 }}>
@@ -223,7 +235,7 @@ function CardBody({
           sx={{
             mt: 0.4,
             display: '-webkit-box',
-            WebkitLineClamp: 1,
+            WebkitLineClamp: 2,
             WebkitBoxOrient: 'vertical',
             overflow: 'hidden',
             lineHeight: 1.5,
@@ -233,6 +245,96 @@ function CardBody({
         >
           {task.content}
         </Typography>
+      )}
+
+      {visibleTags.length > 0 && (
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.75, flexWrap: 'wrap' }}>
+          {visibleTags.map((tag) => (
+            <Chip
+              key={tag}
+              label={tag}
+              size="small"
+              variant="outlined"
+              sx={{ height: 18, fontSize: 9.5, maxWidth: 92 }}
+            />
+          ))}
+          {tags.length > visibleTags.length && (
+            <Typography sx={{ fontSize: 9.5, color: 'text.secondary' }}>
+              +{tags.length - 3}
+            </Typography>
+          )}
+        </Box>
+      )}
+
+      {(projectName || task.branch || workflowLabel) && (
+        <Box sx={{ display: 'grid', gap: 0.4, mt: 0.75, minWidth: 0 }}>
+          {(projectName || task.branch) && (
+            <Box
+              sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flexWrap: 'wrap' }}
+            >
+              {projectName && (
+                <Tooltip title={`项目：${projectName}`}>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 0.4,
+                      minWidth: 0,
+                      maxWidth: 150,
+                    }}
+                  >
+                    <FolderOutlinedIcon
+                      sx={{ fontSize: 12, flexShrink: 0, color: 'text.secondary' }}
+                    />
+                    <Typography noWrap sx={{ fontSize: 10.5, color: 'text.secondary' }}>
+                      {projectName}
+                    </Typography>
+                  </Box>
+                </Tooltip>
+              )}
+              {task.branch && (
+                <Tooltip title={`分支：${task.branch}`}>
+                  <Box
+                    sx={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 0.4,
+                      minWidth: 0,
+                      maxWidth: 180,
+                    }}
+                  >
+                    <CodeOutlinedIcon
+                      sx={{ fontSize: 12, flexShrink: 0, color: 'text.secondary' }}
+                    />
+                    <Typography
+                      noWrap
+                      sx={{ fontSize: 10, fontFamily: MONO_FONT, color: 'text.secondary' }}
+                    >
+                      {task.branch}
+                    </Typography>
+                  </Box>
+                </Tooltip>
+              )}
+            </Box>
+          )}
+          {workflowLabel && (
+            <Tooltip title={`工作流：${workflowLabel}`}>
+              <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.4, minWidth: 0 }}>
+                <AccountTreeIcon sx={{ fontSize: 12, flexShrink: 0, color: 'primary.main' }} />
+                <Typography noWrap sx={{ fontSize: 10.5, color: 'primary.main', minWidth: 0 }}>
+                  {workflowLabel}
+                </Typography>
+                {task.stageTotal ? (
+                  <Typography
+                    sx={{ fontSize: 9.5, fontFamily: MONO_FONT, color: 'text.secondary' }}
+                  >
+                    {task.stageDone || 0}/{task.stageTotal}
+                  </Typography>
+                ) : null}
+              </Box>
+            </Tooltip>
+          )}
+        </Box>
       )}
 
       {task.status === 'blocked' && task.blockReason && (
@@ -259,100 +361,108 @@ function CardBody({
 
       <Box
         sx={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 0.75,
           minWidth: 0,
-          mt: 0.9,
+          mt: 1,
           pt: 0.75,
           borderTop: '1px solid',
           borderColor: 'divider',
         }}
       >
-        {projectName && (
-          <Tooltip title={`项目：${projectName}`}>
-            <Box
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 0.4,
-                minWidth: 0,
-                maxWidth: 118,
-                color: 'text.secondary',
-              }}
-            >
-              <FolderOutlinedIcon sx={{ fontSize: 12, flexShrink: 0 }} />
-              <Typography noWrap sx={{ fontSize: 10.5 }}>
-                {projectName}
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+          {assignee ? (
+            <Tooltip title={`执行智能体：${assignee}`}>
+              <Box
+                sx={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 0.5,
+                  minWidth: 0,
+                  maxWidth: 150,
+                }}
+              >
+                <PersonAvatar name={assignee} size={18} />
+                <Typography noWrap sx={{ fontSize: 10.5 }}>
+                  {assignee}
+                </Typography>
+              </Box>
+            </Tooltip>
+          ) : (
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.35, color: 'text.secondary' }}>
+              <SmartToyIcon sx={{ fontSize: 12 }} />
+              <Typography sx={{ fontSize: 10 }}>自动匹配</Typography>
+            </Box>
+          )}
+          <Box sx={{ flexGrow: 1 }} />
+          {updatedLabel && (
+            <Tooltip title={`更新时间：${task.updatedAt.replace('T', ' ').slice(0, 16)}`}>
+              <Typography sx={{ fontSize: 9.5, color: 'text.secondary', fontFamily: MONO_FONT }}>
+                {updatedLabel}
               </Typography>
-            </Box>
-          </Tooltip>
-        )}
-        <Box sx={{ flexGrow: 1 }} />
-        {workflowLabel && (
-          <Tooltip title={workflowLabel}>
-            <Box
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 0.3,
-                color: 'primary.main',
-                fontFamily: MONO_FONT,
-                fontSize: 9.5,
-              }}
-            >
-              <AccountTreeIcon sx={{ fontSize: 11 }} />
-              {task.stageTotal ? `${task.stageDone || 0}/${task.stageTotal}` : 'WF'}
-            </Box>
-          </Tooltip>
-        )}
-        {task.prState && (
-          <Tooltip
-            title={
-              task.prState === 'merged'
-                ? '交付已合并'
-                : task.prState === 'local'
-                  ? '本地交付'
-                  : 'PR 待合并'
-            }
+            </Tooltip>
+          )}
+        </Box>
+        {(prLabel ||
+          task.retryCount > 0 ||
+          (task.commentCount || 0) > 0 ||
+          (task.runCount || 0) > 0) && (
+          <Box
+            sx={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'flex-end',
+              gap: 0.75,
+              mt: 0.5,
+              minHeight: 14,
+              flexWrap: 'wrap',
+            }}
           >
-            <MergeIcon
-              sx={{
-                fontSize: 12,
-                color: task.prState === 'merged' ? 'success.main' : 'text.secondary',
-              }}
-            />
-          </Tooltip>
-        )}
-        {task.retryCount > 0 && (
-          <Tooltip title={`已重试 ${task.retryCount} 次`}>
-            <Typography sx={{ fontSize: 9.5, color: 'warning.main', fontFamily: MONO_FONT }}>
-              ↻{task.retryCount}
-            </Typography>
-          </Tooltip>
-        )}
-        {(task.commentCount || 0) > 0 && (
-          <Tooltip title={`${task.commentCount} 条评论`}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, color: 'text.secondary' }}>
-              <ChatBubbleOutlineIcon sx={{ fontSize: 11 }} />
-              <Typography sx={{ fontSize: 9.5, fontFamily: MONO_FONT }}>
-                {task.commentCount}
-              </Typography>
-            </Box>
-          </Tooltip>
-        )}
-        {(task.runCount || 0) > 0 && (
-          <Tooltip title={`${task.runCount} 次运行`}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, color: 'text.secondary' }}>
-              <HistoryIcon sx={{ fontSize: 11 }} />
-              <Typography sx={{ fontSize: 9.5, fontFamily: MONO_FONT }}>{task.runCount}</Typography>
-            </Box>
-          </Tooltip>
-        )}
-        {assignee && (
-          <Tooltip title={assignee}>
-            <PersonAvatar name={assignee} size={18} />
-          </Tooltip>
+            {prLabel && (
+              <Tooltip title={task.prState === 'merged' ? '交付已合并' : '交付状态'}>
+                <Box
+                  sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 0.25,
+                    color: task.prState === 'merged' ? 'success.main' : 'text.secondary',
+                  }}
+                >
+                  <MergeIcon sx={{ fontSize: 11 }} />
+                  <Typography sx={{ fontSize: 9.5 }}>{prLabel}</Typography>
+                </Box>
+              </Tooltip>
+            )}
+            {task.retryCount > 0 && (
+              <Tooltip title={`已重试 ${task.retryCount} 次`}>
+                <Typography sx={{ fontSize: 9.5, color: 'warning.main', fontFamily: MONO_FONT }}>
+                  ↻{task.retryCount}
+                </Typography>
+              </Tooltip>
+            )}
+            {(task.commentCount || 0) > 0 && (
+              <Tooltip title={`${task.commentCount} 条评论`}>
+                <Box
+                  sx={{ display: 'flex', alignItems: 'center', gap: 0.25, color: 'text.secondary' }}
+                >
+                  <ChatBubbleOutlineIcon sx={{ fontSize: 11 }} />
+                  <Typography sx={{ fontSize: 9.5, fontFamily: MONO_FONT }}>
+                    {task.commentCount}
+                  </Typography>
+                </Box>
+              </Tooltip>
+            )}
+            {(task.runCount || 0) > 0 && (
+              <Tooltip title={`${task.runCount} 次运行`}>
+                <Box
+                  sx={{ display: 'flex', alignItems: 'center', gap: 0.25, color: 'text.secondary' }}
+                >
+                  <HistoryIcon sx={{ fontSize: 11 }} />
+                  <Typography sx={{ fontSize: 9.5, fontFamily: MONO_FONT }}>
+                    {task.runCount}
+                  </Typography>
+                </Box>
+              </Tooltip>
+            )}
+          </Box>
         )}
       </Box>
     </>

@@ -38,6 +38,7 @@ import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined'
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined'
 import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined'
+import FormatListBulletedOutlinedIcon from '@mui/icons-material/FormatListBulletedOutlined'
 import {
   API,
   get,
@@ -1395,8 +1396,14 @@ function ProcessBlock({
   live: boolean
 }) {
   const [open, setOpen] = useState(live)
+  const [thoughtsOpen, setThoughtsOpen] = useState(live)
+  const [toolsOpen, setToolsOpen] = useState(live)
   useEffect(() => {
-    if (live) setOpen(true)
+    if (live) {
+      setOpen(true)
+      setThoughtsOpen(true)
+      setToolsOpen(true)
+    }
   }, [live])
   const hasThoughts = thoughts.trim().length > 0
   if (!hasThoughts && tools.length === 0) return null
@@ -1414,7 +1421,7 @@ function ProcessBlock({
           '&:hover': { color: 'text.primary' },
         }}
       >
-        <PsychologyOutlinedIcon sx={{ fontSize: 16 }} />
+        <FormatListBulletedOutlinedIcon sx={{ fontSize: 16 }} />
         <Typography variant="caption" fontWeight={650}>
           执行过程
         </Typography>
@@ -1453,12 +1460,23 @@ function ProcessBlock({
           {hasThoughts && (
             <Box>
               <Box
+                onClick={() => setThoughtsOpen((v) => !v)}
+                role="button"
+                tabIndex={0}
+                aria-expanded={thoughtsOpen}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setThoughtsOpen((v) => !v)
+                  }
+                }}
                 sx={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: 0.5,
                   color: 'text.secondary',
-                  mb: 0.5,
+                  cursor: 'pointer',
+                  '&:hover': { color: 'text.primary' },
                 }}
               >
                 <PsychologyOutlinedIcon sx={{ fontSize: 13 }} />
@@ -1466,49 +1484,79 @@ function ProcessBlock({
                   思考
                 </Typography>
                 {live && <CircularProgress size={9} />}
+                <ExpandMoreIcon
+                  sx={{
+                    fontSize: 14,
+                    transition: 'transform .15s',
+                    transform: thoughtsOpen ? 'rotate(180deg)' : 'none',
+                  }}
+                />
               </Box>
-              <Box
-                component="pre"
-                sx={{
-                  m: 0,
-                  pl: 1.25,
-                  borderLeft: '1px dashed',
-                  borderColor: 'divider',
-                  fontFamily: 'inherit',
-                  fontSize: 12.5,
-                  lineHeight: 1.7,
-                  color: 'text.secondary',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  maxHeight: 260,
-                  overflowY: 'auto',
-                }}
-              >
-                {thoughts}
-              </Box>
+              <Collapse in={thoughtsOpen} timeout="auto" unmountOnExit>
+                <Box
+                  component="pre"
+                  sx={{
+                    m: 0,
+                    mt: 0.5,
+                    pl: 1.25,
+                    borderLeft: '1px dashed',
+                    borderColor: 'divider',
+                    fontFamily: 'inherit',
+                    fontSize: 12.5,
+                    lineHeight: 1.7,
+                    color: 'text.secondary',
+                    whiteSpace: 'pre-wrap',
+                    wordBreak: 'break-word',
+                    maxHeight: 260,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {thoughts}
+                </Box>
+              </Collapse>
             </Box>
           )}
           {tools.length > 0 && (
             <Box>
               <Box
+                onClick={() => setToolsOpen((v) => !v)}
+                role="button"
+                tabIndex={0}
+                aria-expanded={toolsOpen}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setToolsOpen((v) => !v)
+                  }
+                }}
                 sx={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: 0.5,
                   color: 'text.secondary',
-                  mb: 0.5,
+                  cursor: 'pointer',
+                  '&:hover': { color: 'text.primary' },
                 }}
               >
                 <BuildOutlinedIcon sx={{ fontSize: 13 }} />
                 <Typography variant="caption" fontWeight={650}>
                   工具调用
                 </Typography>
+                <ExpandMoreIcon
+                  sx={{
+                    fontSize: 14,
+                    transition: 'transform .15s',
+                    transform: toolsOpen ? 'rotate(180deg)' : 'none',
+                  }}
+                />
               </Box>
-              <Box sx={{ display: 'grid', gap: 0.5 }}>
-                {tools.map((t) => (
-                  <ToolRow key={t.id || t.title} tool={t} />
-                ))}
-              </Box>
+              <Collapse in={toolsOpen} timeout="auto" unmountOnExit>
+                <Box sx={{ display: 'grid', gap: 0.5, mt: 0.5 }}>
+                  {tools.map((t) => (
+                    <ToolRow key={t.id || t.title} tool={t} />
+                  ))}
+                </Box>
+              </Collapse>
             </Box>
           )}
         </Box>
