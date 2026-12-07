@@ -37,9 +37,11 @@ import PsychologyOutlinedIcon from '@mui/icons-material/PsychologyOutlined'
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import BuildOutlinedIcon from '@mui/icons-material/BuildOutlined'
 import HistoryOutlinedIcon from '@mui/icons-material/HistoryOutlined'
+import AccountTreeOutlinedIcon from '@mui/icons-material/AccountTreeOutlined'
 import {
   API,
   get,
+  post,
   patch,
   del,
   getToken,
@@ -57,6 +59,7 @@ import { Markdown, StatusChip, ToolRow, useConfirm, useToast, type ToolCallView 
 import type { WsCtx } from './WorkspaceLayout'
 
 interface ChatMsg {
+  id?: number
   role: 'user' | 'assistant' | 'process'
   content?: string
   thoughts?: string
@@ -88,6 +91,7 @@ export default function AssistantPage() {
   const [status, setStatus] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [sessionsOpen, setSessionsOpen] = useState(false)
+  const [branchingId, setBranchingId] = useState<number | null>(null)
 
   const bottomRef = useRef<HTMLDivElement>(null)
   const abortRef = useRef<AbortController | null>(null)
@@ -149,6 +153,7 @@ export default function AssistantPage() {
 
   const settings = parseJson<{ assistantAgentId?: string }>(workspace.settings, {})
   const assistantAgent = agents.find((a) => a.id === settings.assistantAgentId) || agents[0]
+  const activeSession = sessions.find((s) => s.id === activeId)
   const displayName = user?.displayName || user?.username || '你'
 
   // 首次进入自动打开最近会话
@@ -169,12 +174,12 @@ export default function AssistantPage() {
             const thoughts = typeof p.thoughts === 'string' ? p.thoughts : ''
             const tools = Array.isArray(p.tools) ? (p.tools as ToolCallView[]) : []
             if (!thoughts.trim() && tools.length === 0) return []
-            return [{ role: 'process' as const, thoughts, tools, createdAt: m.createdAt }]
+            return [{ id: m.id, role: 'process' as const, thoughts, tools, createdAt: m.createdAt }]
           } catch {
             return []
           }
         }
-        return [{ role: m.role, content: m.content, createdAt: m.createdAt }]
+        return [{ id: m.id, role: m.role, content: m.content, createdAt: m.createdAt }]
       }),
     )
   }, [messages, activeId, busy])
@@ -216,6 +221,23 @@ export default function AssistantPage() {
     newChatRef.current = false
     setActiveId(id)
     setMsgs([])
+  }
+
+  const branchSession = async (messageId: number) => {
+    if (!activeId || branchingId !== null || busy || generating) return
+    setBranchingId(messageId)
+    try {
+      const branch = await post<{ id: string }>(`/assistant/sessions/${activeId}/branch`, {
+        messageId,
+      })
+      await qc.invalidateQueries({ queryKey: ['assistant-sessions', wsId] })
+      openSession(branch.id)
+      toast('已创建分支会话', 'success')
+    } catch (e: any) {
+      toast(e.message, 'error')
+    } finally {
+      setBranchingId(null)
+    }
   }
 
   const send = async (preset?: string) => {
@@ -500,10 +522,18 @@ export default function AssistantPage() {
                 variant="outlined"
                 sx={{ height: 19, fontSize: 10, display: { xs: 'none', sm: 'inline-flex' } }}
               />
+              {activeSession?.parentSessionId && (
+                <Chip
+                  size="small"
+                  label="分支会话"
+                  color="primary"
+                  variant="outlined"
+                  sx={{ height: 19, fontSize: 10 }}
+                />
+              )}
             </Box>
             <Typography variant="caption" color="text.secondary" noWrap display="block">
-              {activeId ? sessions.find((s) => s.id === activeId)?.title || '对话' : '新对话'} ·
-              查询并推进当前工作区
+              {activeSession?.title || '新对话'} · 查询并推进当前工作区
             </Typography>
           </Box>
           <Box sx={{ flexGrow: 1 }} />
@@ -552,7 +582,10 @@ export default function AssistantPage() {
                   }
                   if (m.role === 'user') {
                     return (
-                      <Box key={i} sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <Box
+                        key={i}
+                        sx={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}
+                      >
                         <Box
                           sx={{
                             maxWidth: { xs: '88%', md: '72%' },
@@ -573,61 +606,48 @@ export default function AssistantPage() {
                         >
                           {m.content}
                         </Box>
+                        <MessageActions
+                          id={m.id}
+                          createdAt={m.createdAt}
+                          content={m.content}
+                          copyLabel="复制消息"
+                          onCopy={() => void copyText(m.content || '')}
+                          onBranch={(id) => void branchSession(id)}
+                          branching={branchingId === m.id}
+                          disabled={busy || generating || branchingId !== null}
+                        />
                       </Box>
                     )
                   }
                   const isLastAssistant = i === lastAssistantIdx
                   return (
-                    <Box key={i} sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25 }}>
-                      <PilotMark size={28} />
-                      <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                    <Box key={i} sx={{ minWidth: 0 }}>
+                      {m.content ? <Markdown text={m.content} /> : <TypingDots />}
+                      {busy && isLastAssistant && m.content && (
                         <Box
+                          component="span"
                           sx={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 0.75,
-                            minHeight: 28,
-                            mb: 0.5,
+                            display: 'inline-block',
+                            width: 7,
+                            height: 15,
+                            ml: 0.5,
+                            bgcolor: 'primary.main',
+                            verticalAlign: '-3px',
+                            animation: 'cursorBlink 1s steps(1) infinite',
+                            '@keyframes cursorBlink': { '50%': { opacity: 0 } },
                           }}
-                        >
-                          <Typography variant="caption" fontWeight={750} color="primary.main">
-                            Pilot
-                          </Typography>
-                          {m.createdAt && (
-                            <Typography variant="caption" color="text.secondary">
-                              {m.createdAt.slice(11, 16)}
-                            </Typography>
-                          )}
-                          <Box sx={{ flexGrow: 1 }} />
-                          {m.content && (
-                            <Tooltip title="复制回答">
-                              <IconButton
-                                size="small"
-                                onClick={() => void copyText(m.content || '')}
-                                sx={{ p: 0.5 }}
-                              >
-                                <ContentCopyIcon sx={{ fontSize: 13 }} />
-                              </IconButton>
-                            </Tooltip>
-                          )}
-                        </Box>
-                        {m.content ? <Markdown text={m.content} /> : <TypingDots />}
-                        {busy && isLastAssistant && m.content && (
-                          <Box
-                            component="span"
-                            sx={{
-                              display: 'inline-block',
-                              width: 7,
-                              height: 15,
-                              ml: 0.5,
-                              bgcolor: 'primary.main',
-                              verticalAlign: '-3px',
-                              animation: 'cursorBlink 1s steps(1) infinite',
-                              '@keyframes cursorBlink': { '50%': { opacity: 0 } },
-                            }}
-                          />
-                        )}
-                      </Box>
+                        />
+                      )}
+                      <MessageActions
+                        id={m.id}
+                        createdAt={m.createdAt}
+                        content={m.content}
+                        copyLabel="复制回答"
+                        onCopy={() => void copyText(m.content || '')}
+                        onBranch={(id) => void branchSession(id)}
+                        branching={branchingId === m.id}
+                        disabled={busy || generating || branchingId !== null}
+                      />
                     </Box>
                   )
                 })}
@@ -906,6 +926,62 @@ function PilotMark({ size = 34 }: { size?: number }) {
   )
 }
 
+function MessageActions({
+  id,
+  createdAt,
+  content,
+  copyLabel,
+  onCopy,
+  onBranch,
+  branching,
+  disabled,
+}: {
+  id?: number
+  createdAt?: string
+  content?: string
+  copyLabel: string
+  onCopy: () => void
+  onBranch: (id: number) => void
+  branching: boolean
+  disabled: boolean
+}) {
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.75,
+        minHeight: 28,
+        mt: 0.5,
+      }}
+    >
+      {createdAt && (
+        <Typography variant="caption" color="text.secondary">
+          {createdAt.replace('T', ' ').slice(0, 16)}
+        </Typography>
+      )}
+      {content && (
+        <Tooltip title={copyLabel}>
+          <IconButton size="small" onClick={onCopy} sx={{ p: 0.5 }}>
+            <ContentCopyIcon sx={{ fontSize: 13 }} />
+          </IconButton>
+        </Tooltip>
+      )}
+      {id !== undefined && (
+        <Tooltip title="从此消息创建分支">
+          <IconButton size="small" disabled={disabled} onClick={() => onBranch(id)} sx={{ p: 0.5 }}>
+            {branching ? (
+              <CircularProgress size={13} />
+            ) : (
+              <AccountTreeOutlinedIcon sx={{ fontSize: 13 }} />
+            )}
+          </IconButton>
+        </Tooltip>
+      )}
+    </Box>
+  )
+}
+
 function SessionList({
   groups,
   activeId,
@@ -947,9 +1023,25 @@ function SessionList({
               sx={{ borderRadius: 1, mb: 0.25, pr: 0.5, alignItems: 'flex-start' }}
             >
               <Box sx={{ minWidth: 0, flexGrow: 1 }}>
-                <Typography variant="body2" noWrap fontWeight={s.id === activeId ? 650 : 500}>
-                  {s.title || '新对话'}
-                </Typography>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                  <Typography
+                    variant="body2"
+                    noWrap
+                    fontWeight={s.id === activeId ? 650 : 500}
+                    sx={{ minWidth: 0 }}
+                  >
+                    {s.title || '新对话'}
+                  </Typography>
+                  {s.parentSessionId && (
+                    <Chip
+                      size="small"
+                      label="分支"
+                      color="primary"
+                      variant="outlined"
+                      sx={{ height: 18, fontSize: 10, flexShrink: 0 }}
+                    />
+                  )}
+                </Box>
                 <Typography variant="caption" color="text.secondary" noWrap display="block">
                   {s.preview || `${s.messageCount} 条消息`}
                 </Typography>

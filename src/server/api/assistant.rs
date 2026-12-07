@@ -386,10 +386,11 @@ async fn list_sessions(
     let ws_id = path.into_inner();
     require(&state.db, &ws_id, &user.id, "member").await?;
     backfill_legacy(&state, &ws_id).await?;
-    let rows = sqlx::query_as::<_, (String, String, String, String, i64, Option<String>)>(
+    let rows = sqlx::query_as::<_, (String, String, String, String, i64, Option<String>, Option<String>, Option<i64>)>(
         "SELECT s.id, s.title, s.created_at, s.updated_at,
                 (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id),
-                (SELECT content FROM assistant_messages m WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1)
+                (SELECT content FROM assistant_messages m WHERE m.session_id = s.id ORDER BY m.id DESC LIMIT 1),
+                s.parent_session_id, s.branch_message_id
          FROM assistant_sessions s WHERE s.workspace_id = ? ORDER BY s.updated_at DESC",
     )
     .bind(&ws_id)
@@ -397,13 +398,25 @@ async fn list_sessions(
     .await?;
     let out: Vec<Value> = rows
         .into_iter()
-        .map(|(id, title, created_at, updated_at, count, preview)| {
-            json!({
-                "id": id, "title": title, "createdAt": created_at, "updatedAt": updated_at,
-                "messageCount": count,
-                "preview": preview.map(|p| p.chars().take(60).collect::<String>()),
-            })
-        })
+        .map(
+            |(
+                id,
+                title,
+                created_at,
+                updated_at,
+                count,
+                preview,
+                parent_session_id,
+                branch_message_id,
+            )| {
+                json!({
+                    "id": id, "title": title, "createdAt": created_at, "updatedAt": updated_at,
+                    "messageCount": count,
+                    "preview": preview.map(|p| p.chars().take(60).collect::<String>()),
+                    "parentSessionId": parent_session_id, "branchMessageId": branch_message_id,
+                })
+            },
+        )
         .collect();
     Ok(HttpResponse::Ok().json(out))
 }
@@ -434,6 +447,80 @@ async fn session_messages(
         })
         .collect();
     Ok(HttpResponse::Ok().json(out))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BranchReq {
+    message_id: i64,
+}
+
+/// 从指定消息创建独立分支会话，复制该消息及之前的全部上下文。
+async fn branch_session(
+    state: SharedState,
+    user: AuthUser,
+    path: web::Path<String>,
+    body: web::Json<BranchReq>,
+) -> ApiResult<HttpResponse> {
+    let sid = path.into_inner();
+    let (ws_id, title): (String, String) =
+        sqlx::query_as("SELECT workspace_id, title FROM assistant_sessions WHERE id = ?")
+            .bind(&sid)
+            .fetch_optional(&state.db)
+            .await?
+            .ok_or_else(|| ApiError::not_found("会话不存在"))?;
+    require(&state.db, &ws_id, &user.id, "member").await?;
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM assistant_messages WHERE id = ? AND session_id = ?")
+            .bind(body.message_id)
+            .bind(&sid)
+            .fetch_optional(&state.db)
+            .await?;
+    if exists.is_none() {
+        return Err(ApiError::bad_request("分支消息不存在"));
+    }
+
+    let branch_id = crate::new_id();
+    let now = crate::now();
+    let source_title = if title.trim().is_empty() {
+        "新对话"
+    } else {
+        title.trim()
+    };
+    let branch_title = format!(
+        "{} · 分支",
+        source_title.chars().take(54).collect::<String>()
+    );
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO assistant_sessions (id, workspace_id, title, created_at, updated_at, parent_session_id, branch_message_id)
+         VALUES (?,?,?,?,?,?,?)",
+    )
+    .bind(&branch_id)
+    .bind(&ws_id)
+    .bind(&branch_title)
+    .bind(&now)
+    .bind(&now)
+    .bind(&sid)
+    .bind(body.message_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO assistant_messages (workspace_id, session_id, role, content, created_at)
+         SELECT ?, ?, role, content, created_at FROM assistant_messages
+         WHERE session_id = ? AND id <= ? ORDER BY id",
+    )
+    .bind(&ws_id)
+    .bind(&branch_id)
+    .bind(&sid)
+    .bind(body.message_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(HttpResponse::Ok().json(json!({
+        "id": branch_id, "title": branch_title, "parentSessionId": sid,
+        "branchMessageId": body.message_id,
+    })))
 }
 
 /// 查询会话是否仍在生成（页面刷新/离开后回来继续等待结果）。
@@ -1044,6 +1131,10 @@ pub fn routes(cfg: &mut web::ServiceConfig) {
     .route(
         "/assistant/sessions/{id}/messages",
         web::get().to(session_messages),
+    )
+    .route(
+        "/assistant/sessions/{id}/branch",
+        web::post().to(branch_session),
     )
     .route(
         "/assistant/sessions/{id}/status",

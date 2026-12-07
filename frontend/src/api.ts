@@ -418,6 +418,8 @@ export interface AssistantSession {
   updatedAt: string
   messageCount: number
   preview?: string
+  parentSessionId?: string | null
+  branchMessageId?: number | null
 }
 export interface AssistantMessage {
   id: number

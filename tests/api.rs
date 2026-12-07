@@ -1516,6 +1516,77 @@ async fn assistant_sessions_and_chat() {
             .any(|t| t["title"].as_str().unwrap().contains("编辑"))
     );
 
+    // 从第一条用户消息创建分支，只复制该消息及之前的上下文
+    let branch_point = msgs[0]["id"].as_i64().unwrap();
+    let (s, v) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/assistant/sessions/{sid}/branch"))
+                .set_json(json!({ "messageId": branch_point })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "创建分支: {v}");
+    let branch_id = v["id"].as_str().unwrap().to_string();
+    assert_ne!(branch_id, sid);
+
+    let (s, v) = call(
+        &app,
+        auth(
+            test::TestRequest::get().uri(&format!("/api/v1/workspaces/{ws}/assistant/sessions")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let list = v.as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    let branch = list.iter().find(|s| s["id"] == branch_id).unwrap();
+    assert_eq!(branch["parentSessionId"], sid);
+    assert_eq!(branch["branchMessageId"], branch_point);
+    assert_eq!(branch["messageCount"], 1);
+
+    let (s, v) = call(
+        &app,
+        auth(
+            test::TestRequest::get()
+                .uri(&format!("/api/v1/assistant/sessions/{branch_id}/messages")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let branch_msgs = v.as_array().unwrap();
+    assert_eq!(branch_msgs.len(), 1);
+    assert_eq!(branch_msgs[0]["content"], msgs[0]["content"]);
+
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/assistant/sessions/{sid}/branch"))
+                .set_json(json!({ "messageId": branch_point + 100000 })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 400, "不存在的消息不能作为分支点");
+
+    let outsider = register(&app, "assistant-outsider").await;
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/assistant/sessions/{sid}/branch"))
+                .set_json(json!({ "messageId": branch_point })),
+            &outsider,
+        ),
+    )
+    .await;
+    assert_eq!(s, 403, "非工作区成员不能创建分支");
+
     // 生成结束后状态应为 false（页面刷新/离开后据此停止轮询）
     let (s, v) = call(
         &app,
@@ -1549,6 +1620,29 @@ async fn assistant_sessions_and_chat() {
     )
     .await;
     assert_eq!(s, 200);
+
+    // 原会话删除后，独立复制的分支会话仍保留
+    let (s, v) = call(
+        &app,
+        auth(
+            test::TestRequest::get()
+                .uri(&format!("/api/v1/assistant/sessions/{branch_id}/messages")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert_eq!(v.as_array().unwrap().len(), 1);
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::delete().uri(&format!("/api/v1/assistant/sessions/{branch_id}")),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200);
+
     let (_, v) = call(
         &app,
         auth(
