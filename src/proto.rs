@@ -1,5 +1,5 @@
 //! 节点通道协议（runtime ↔ 控制面，出站 WebSocket）。
-use crate::runner::{PushSpec, RunSpec};
+use crate::runner::{MergeCheckSpec, ModelProbeSpec, PushSpec, RunSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -27,6 +27,14 @@ pub enum ServerMsg {
     Push {
         request_id: String,
         spec: Box<PushSpec>,
+    },
+    CheckMerge {
+        request_id: String,
+        spec: Box<MergeCheckSpec>,
+    },
+    ProbeModels {
+        request_id: String,
+        spec: Box<ModelProbeSpec>,
     },
     Ping,
 }
@@ -69,6 +77,17 @@ pub enum RuntimeMsg {
     },
     PushResult {
         request_id: String,
+        error: Option<String>,
+    },
+    MergeCheckResult {
+        request_id: String,
+        merged: bool,
+        head: Option<String>,
+        error: Option<String>,
+    },
+    ModelProbeResult {
+        request_id: String,
+        catalog: Option<Value>,
         error: Option<String>,
     },
     Pong,

@@ -57,32 +57,35 @@ pub async fn channel(
         }
     });
 
-    // 读端
-    let mut pinger = session.clone();
+    // 读端必须后台运行；握手响应要先返回给 runtime，否则客户端会一直等待 101。
+    let mut pinger = session;
     let node_id = node.id.clone();
-    while let Some(Ok(msg)) = msg_stream.recv().await {
-        match msg {
-            actix_ws::Message::Text(t) => match serde_json::from_str::<RuntimeMsg>(&t) {
-                Ok(m) => handle_msg(&state, &node_id, m).await,
-                Err(e) => tracing::warn!("节点消息解析失败: {e}"),
-            },
-            actix_ws::Message::Ping(b) => {
-                let _ = pinger.pong(&b).await;
+    let read_state = state.clone();
+    actix_web::rt::spawn(async move {
+        while let Some(Ok(msg)) = msg_stream.recv().await {
+            match msg {
+                actix_ws::Message::Text(text) => match serde_json::from_str::<RuntimeMsg>(&text) {
+                    Ok(message) => handle_msg(&read_state, &node_id, message).await,
+                    Err(error) => tracing::warn!("节点消息解析失败: {error}"),
+                },
+                actix_ws::Message::Ping(payload) => {
+                    let _ = pinger.pong(&payload).await;
+                }
+                actix_ws::Message::Close(_) => break,
+                _ => {}
             }
-            actix_ws::Message::Close(_) => break,
-            _ => {}
         }
-    }
-
-    state.nodes.unregister(&node_id).await;
-    let _ = sqlx::query("UPDATE nodes SET conn_status = 'offline' WHERE id = ?")
-        .bind(&node_id)
-        .execute(&state.db)
-        .await;
+        read_state.nodes.unregister(&node_id).await;
+        let _ = sqlx::query("UPDATE nodes SET conn_status = 'offline' WHERE id = ?")
+            .bind(&node_id)
+            .execute(&read_state.db)
+            .await;
+    });
     Ok(res)
 }
 
-async fn handle_msg(state: &SharedState, node_id: &str, msg: RuntimeMsg) {
+pub async fn handle_msg(state: &SharedState, node_id: &str, msg: RuntimeMsg) {
+    tracing::debug!(node_id, ?msg, "收到 runtime 消息");
     match msg {
         RuntimeMsg::Heartbeat { load } => {
             let caps: Option<String> =
@@ -208,6 +211,28 @@ async fn handle_msg(state: &SharedState, node_id: &str, msg: RuntimeMsg) {
                 .nodes
                 .resolve_push(&request_id, error.map_or(Ok(()), Err))
                 .await;
+        }
+        RuntimeMsg::MergeCheckResult {
+            request_id,
+            merged,
+            head,
+            error,
+        } => {
+            state
+                .nodes
+                .resolve_merge_check(&request_id, error.map_or(Ok((merged, head)), Err))
+                .await;
+        }
+        RuntimeMsg::ModelProbeResult {
+            request_id,
+            catalog,
+            error,
+        } => {
+            let result = match error {
+                Some(error) => Err(error),
+                None => catalog.ok_or_else(|| "节点未返回模型目录".into()),
+            };
+            state.nodes.resolve_model_probe(&request_id, result).await;
         }
         RuntimeMsg::Pong => {}
     }

@@ -71,12 +71,15 @@ export default function CliEntriesPage() {
   const doProbe = async (id: string) => {
     setProbe((p) => ({ ...p, [id]: { state: 'probing' } }))
     try {
-      const r = await post<{ available: boolean; path?: string }>(`/cli-entries/${id}/probe`)
+      const r = await post<{ available: boolean; path?: string; nodeId?: string }>(
+        `/cli-entries/${id}/probe`,
+        {},
+      )
       setProbe((p) => ({
         ...p,
         [id]: r.available
           ? { state: 'ok', path: r.path }
-          : { state: 'fail', message: '未在 PATH 中找到命令' },
+          : { state: 'fail', message: '没有在线节点加载该 CLI' },
       }))
     } catch (e: any) {
       setProbe((p) => ({ ...p, [id]: { state: 'fail', message: e.message || '探测失败' } }))
@@ -94,7 +97,7 @@ export default function CliEntriesPage() {
     if (result)
       return result.available
         ? { state: 'ok', path: result.path || undefined }
-        : { state: 'fail', message: '未安装或不在控制面 PATH 中' }
+        : { state: 'fail', message: '没有在线节点加载该 CLI' }
     return detecting ? { state: 'probing' } : undefined
   }
   const availableCount = clis.filter((c) => probeFor(c.id)?.state === 'ok').length
@@ -139,7 +142,7 @@ export default function CliEntriesPage() {
     >
       <PageHeader
         title="CLI 接入"
-        desc="管理 Fux 的 ACP 命令行运行时，自动识别控制面当前可用的 CLI。"
+        desc="管理 Fux 的 ACP 命令行运行时，按在线 runtime 节点上报的能力识别可用 CLI。"
         actions={
           isAdmin && (
             <Button
@@ -192,9 +195,9 @@ export default function CliEntriesPage() {
               <AutoAwesomeIcon />
             </Box>
             <Box>
-              <Typography variant="subtitle1">自动探测本机 CLI</Typography>
+              <Typography variant="subtitle1">自动读取节点 CLI 能力</Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25 }}>
-                扫描内置与自定义条目的启动命令，无需逐条手动检查。
+                汇总在线 runtime 节点已加载的 CLI，无需逐条手动检查。
               </Typography>
             </Box>
           </Box>
@@ -235,7 +238,7 @@ export default function CliEntriesPage() {
           ))}
         </Box>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1.5 }}>
-          探测位置：控制面本机 PATH
+          能力来源：在线 runtime 节点上报
           {detection?.detectedAt
             ? ` · 上次扫描 ${detection.detectedAt.replace('T', ' ').slice(5, 19)}`
             : ' · 首次扫描将在页面打开后自动执行'}
@@ -256,8 +259,7 @@ export default function CliEntriesPage() {
         </Alert>
       )}
       <Alert severity="info" sx={{ mb: 2.5 }}>
-        这里仅检查控制面所在机器。远程节点的 CLI
-        能力由节点上线时上报，账号认证请在对应机器本地完成。
+        这里汇总在线 runtime 节点上报的 CLI 能力。账号认证和 Git 凭据请在对应节点机器本地完成。
       </Alert>
 
       <Paper
@@ -293,7 +295,7 @@ export default function CliEntriesPage() {
                 <TableCell sx={{ width: '25%' }}>CLI</TableCell>
                 <TableCell sx={{ width: '31%' }}>启动命令</TableCell>
                 <TableCell sx={{ width: '11%' }}>来源</TableCell>
-                <TableCell sx={{ width: '25%' }}>控制面状态</TableCell>
+                <TableCell sx={{ width: '25%' }}>节点状态</TableCell>
                 <TableCell sx={{ width: '8%' }} align="right">
                   操作
                 </TableCell>

@@ -7,6 +7,7 @@ pub mod domain;
 pub mod error;
 pub mod events;
 pub mod gitflow;
+pub mod local_runtime;
 pub mod models;
 pub mod nodes_ws;
 pub mod scheduler;
@@ -15,7 +16,7 @@ pub mod watchdog;
 pub mod workflow;
 
 use crate::proto::ServerMsg;
-use crate::runner::PushSpec;
+use crate::runner::{MergeCheckSpec, ModelProbeSpec, PushSpec};
 use actix_files::{Files, NamedFile};
 use actix_web::dev::{ServiceRequest, ServiceResponse, fn_service};
 use events::EventEnvelope;
@@ -26,12 +27,18 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 type PendingPushes = Arc<Mutex<HashMap<String, oneshot::Sender<Result<(), String>>>>>;
+type PendingMergeChecks =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<(bool, Option<String>), String>>>>>;
+type PendingModelProbes =
+    Arc<Mutex<HashMap<String, oneshot::Sender<Result<serde_json::Value, String>>>>>;
 
 /// 已连接节点通道注册表。
 #[derive(Default, Clone)]
 pub struct NodeRegistry {
     inner: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerMsg>>>>,
     pending_pushes: PendingPushes,
+    pending_merge_checks: PendingMergeChecks,
+    pending_model_probes: PendingModelProbes,
 }
 
 impl NodeRegistry {
@@ -84,6 +91,94 @@ impl NodeRegistry {
             let _ = tx.send(result);
         }
     }
+
+    /// 请求节点检测分支合并状态，并等待结果。
+    pub async fn check_merge(
+        &self,
+        node_id: &str,
+        spec: MergeCheckSpec,
+    ) -> Option<Result<(bool, Option<String>), String>> {
+        let request_id = crate::new_id();
+        let (tx, rx) = oneshot::channel();
+        self.pending_merge_checks
+            .lock()
+            .await
+            .insert(request_id.clone(), tx);
+        let sent = self
+            .send(
+                node_id,
+                ServerMsg::CheckMerge {
+                    request_id: request_id.clone(),
+                    spec: Box::new(spec),
+                },
+            )
+            .await;
+        if !sent {
+            self.pending_merge_checks.lock().await.remove(&request_id);
+            return None;
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(65), rx).await;
+        self.pending_merge_checks.lock().await.remove(&request_id);
+        match result {
+            Ok(Ok(result)) => Some(result),
+            Ok(Err(_)) => Some(Err("节点合并检测请求通道已关闭".into())),
+            Err(_) => Some(Err("节点合并检测超时（65s）".into())),
+        }
+    }
+
+    pub async fn resolve_merge_check(
+        &self,
+        request_id: &str,
+        result: Result<(bool, Option<String>), String>,
+    ) {
+        if let Some(tx) = self.pending_merge_checks.lock().await.remove(request_id) {
+            let _ = tx.send(result);
+        }
+    }
+
+    /// 请求节点探测 ACP 模型目录，并等待结果。
+    pub async fn probe_models(
+        &self,
+        node_id: &str,
+        spec: ModelProbeSpec,
+    ) -> Option<Result<serde_json::Value, String>> {
+        let request_id = crate::new_id();
+        let (tx, rx) = oneshot::channel();
+        self.pending_model_probes
+            .lock()
+            .await
+            .insert(request_id.clone(), tx);
+        let sent = self
+            .send(
+                node_id,
+                ServerMsg::ProbeModels {
+                    request_id: request_id.clone(),
+                    spec: Box::new(spec),
+                },
+            )
+            .await;
+        if !sent {
+            self.pending_model_probes.lock().await.remove(&request_id);
+            return None;
+        }
+        let result = tokio::time::timeout(std::time::Duration::from_secs(80), rx).await;
+        self.pending_model_probes.lock().await.remove(&request_id);
+        match result {
+            Ok(Ok(result)) => Some(result),
+            Ok(Err(_)) => Some(Err("节点模型探测请求通道已关闭".into())),
+            Err(_) => Some(Err("节点模型探测超时（80s）".into())),
+        }
+    }
+
+    pub async fn resolve_model_probe(
+        &self,
+        request_id: &str,
+        result: Result<serde_json::Value, String>,
+    ) {
+        if let Some(tx) = self.pending_model_probes.lock().await.remove(request_id) {
+            let _ = tx.send(result);
+        }
+    }
 }
 
 pub struct AppState {
@@ -92,10 +187,6 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub broadcast: broadcast::Sender<EventEnvelope>,
     pub nodes: NodeRegistry,
-    /// 本地运行中的 Run → 取消信号
-    pub local_runs: Mutex<HashMap<String, mpsc::UnboundedSender<()>>>,
-    /// 同一项目 mirror 的 git 操作互斥，避免并发 fetch/merge-base 抢锁。
-    pub project_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     /// AI 助理常驻 ACP 连接池（按工作区会话复用）
     pub assistant_pool: api::assistant::AssistantPool,
     pub api_base: String,
@@ -141,8 +232,6 @@ pub async fn run() -> anyhow::Result<()> {
         data_dir,
         broadcast,
         nodes: NodeRegistry::default(),
-        local_runs: Mutex::new(HashMap::new()),
-        project_locks: Mutex::new(HashMap::new()),
         assistant_pool: Default::default(),
         api_base: format!("http://127.0.0.1:{port}"),
     });
@@ -153,9 +242,10 @@ pub async fn run() -> anyhow::Result<()> {
     api::assistant::spawn_reaper(state.clone());
 
     tracing::info!("Fux 控制面启动: http://{addr}");
-    actix_web::HttpServer::new(move || {
+    let server_state = state.clone();
+    let server = actix_web::HttpServer::new(move || {
         actix_web::App::new()
-            .app_data(state.clone())
+            .app_data(server_state.clone())
             .app_data(actix_web::web::JsonConfig::default().limit(16 * 1024 * 1024))
             .wrap(actix_cors::Cors::permissive())
             .service(actix_web::web::scope("/api/v1").configure(api::routes))
@@ -176,8 +266,8 @@ pub async fn run() -> anyhow::Result<()> {
                     })),
             )
     })
-    .bind(&addr)?
-    .run()
-    .await?;
+    .bind(&addr)?;
+    local_runtime::start(state.clone(), &state.api_base).await?;
+    server.run().await?;
     Ok(())
 }

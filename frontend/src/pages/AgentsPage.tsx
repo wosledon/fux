@@ -34,7 +34,6 @@ import {
   parseJson,
   type Agent,
   type CliEntry,
-  type CliDetectResult,
   type Skill,
   type McpServer,
   type NodeInfo,
@@ -68,6 +67,10 @@ const POLICIES = [
   { v: 'full_auto', label: '全自动' },
 ]
 
+function nodeClis(node: NodeInfo): string[] {
+  return parseJson<{ clis?: string[] }>(node.capabilities, {}).clis || []
+}
+
 export default function AgentsPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
   const qc = useQueryClient()
@@ -83,7 +86,6 @@ export default function AgentsPage() {
   const { data: nodes = [] } = useQuery({
     queryKey: ['nodes'],
     queryFn: () => get<NodeInfo[]>('/nodes'),
-    enabled: isAdmin,
   })
   const { data: skills = [] } = useQuery({
     queryKey: ['skills', wsId],
@@ -93,15 +95,12 @@ export default function AgentsPage() {
     queryKey: ['mcps', wsId],
     queryFn: () => get<McpServer[]>(`/workspaces/${wsId}/mcp-servers`),
   })
-  const { data: detection } = useQuery({
-    queryKey: ['cli-detection', wsId],
-    queryFn: () => get<CliDetectResult>(`/cli-entries/detect?workspaceId=${wsId}`),
-  })
   const availability = useMemo(() => {
-    const m = new Map<string, boolean>()
-    detection?.results.forEach((r) => m.set(r.entryId, r.available))
-    return m
-  }, [detection])
+    const online = nodes.filter((node) => node.approved === 1 && node.connStatus === 'online')
+    return new Map(
+      clis.map((cli) => [cli.id, online.some((node) => nodeClis(node).includes(cli.command))]),
+    )
+  }, [clis, nodes])
   const [editing, setEditing] = useState<Agent | 'new' | null>(null)
   const [err, setErr] = useState('')
 
@@ -234,10 +233,10 @@ export default function AgentsPage() {
                   <Tooltip title={a.paused === 1 ? '已暂停调度' : '正在参与调度'}>
                     <Switch
                       size="small"
-                      checked={a.paused === 1}
+                      checked={a.paused === 0}
                       disabled={!isAdmin}
                       onChange={async (e) => {
-                        await post(`/agents/${a.id}/pause`, { paused: e.target.checked })
+                        await post(`/agents/${a.id}/pause`, { paused: !e.target.checked })
                         invalidate()
                       }}
                     />
@@ -369,6 +368,17 @@ function AgentDialog({
   const [policy, setPolicy] = useState(agent?.policy || 'write_ask')
   const [maxConcurrent, setMaxConcurrent] = useState(agent?.maxConcurrent || 1)
   const [preferredNodeId, setPreferredNodeId] = useState(agent?.preferredNodeId || '')
+  const onlineNodes = useMemo(
+    () => nodes.filter((node) => node.approved === 1 && node.connStatus === 'online'),
+    [nodes],
+  )
+  const availableClis = useMemo(() => {
+    const pool = preferredNodeId
+      ? onlineNodes.filter((node) => node.id === preferredNodeId)
+      : onlineNodes
+    return clis.filter((cli) => pool.some((node) => nodeClis(node).includes(cli.command)))
+  }, [clis, onlineNodes, preferredNodeId])
+  const currentCliAvailable = availableClis.some((cli) => cli.id === cliEntryId)
   const [matchTags, setMatchTags] = useState(parseJson<string[]>(agent?.matchTags, []).join(','))
   const [skillIds, setSkillIds] = useState<string[]>(agent?.skillIds || [])
   const [mcpIds, setMcpIds] = useState<string[]>((agent?.mcpServers || []).map((m) => m.id))
@@ -382,13 +392,13 @@ function AgentDialog({
   const [err, setErr] = useState('')
   const modelsReq = useRef(0)
 
-  // 探测结果到达后，在新建议模式下把默认 CLI 修正为第一个已安装的
+  // 节点能力到达后，新建智能体默认选择在线节点已加载的 CLI。
   useEffect(() => {
     if (agent || cliTouched) return
-    if (cliEntryId && availability.get(cliEntryId) !== false) return
-    const pick = clis.find((c) => availability.get(c.id))?.id
+    if (cliEntryId && availableClis.some((cli) => cli.id === cliEntryId)) return
+    const pick = availableClis[0]?.id
     if (pick) setCliEntryId(pick)
-  }, [agent, cliTouched, cliEntryId, clis, availability])
+  }, [agent, cliTouched, cliEntryId, availableClis])
 
   const loadModels = async () => {
     if (!cliEntryId) return
@@ -398,7 +408,9 @@ function AgentDialog({
     setModelsErr(false)
     setModelsOpen(false)
     try {
-      const r = await post<ModelsProbe>(`/cli-entries/${cliEntryId}/models`)
+      const r = await post<ModelsProbe>(`/cli-entries/${cliEntryId}/models`, {
+        nodeId: preferredNodeId || undefined,
+      })
       if (req !== modelsReq.current) return
       if (r.available) {
         const unique = (list: ModelChoice[]) => {
@@ -437,6 +449,10 @@ function AgentDialog({
       ids.unshift(agent.reasoningEffort)
     return ids
   }, [efforts, agent])
+  const currentCli = clis.find((cli) => cli.id === cliEntryId)
+  const cliOptions = currentCliAvailable
+    ? availableClis
+    : [...availableClis, ...(currentCli ? [currentCli] : [])]
 
   const save = async () => {
     setErr('')
@@ -483,6 +499,11 @@ function AgentDialog({
               select
               label="CLI 绑定 *"
               value={cliEntryId}
+              helperText={
+                preferredNodeId
+                  ? '仅显示该首选节点已加载的 CLI'
+                  : '仅显示至少一个在线节点已加载的 CLI'
+              }
               onChange={(e) => {
                 setCliTouched(true)
                 setCliEntryId(e.target.value)
@@ -497,10 +518,10 @@ function AgentDialog({
                 setModelsLoading(false)
               }}
             >
-              {clis.map((c) => (
-                <MenuItem key={c.id} value={c.id}>
-                  {c.name}（{c.command}
-                  {availability.get(c.id) === false ? '，未安装' : ''}）
+              {cliOptions.map((cli) => (
+                <MenuItem key={cli.id} value={cli.id}>
+                  {cli.name}（{cli.command}
+                  {!availableClis.some((item) => item.id === cli.id) ? '，当前节点未加载' : ''}）
                 </MenuItem>
               ))}
             </TextField>
@@ -508,8 +529,19 @@ function AgentDialog({
               select
               label="首选节点"
               value={preferredNodeId}
-              onChange={(e) => setPreferredNodeId(e.target.value)}
-              helperText="仅显示本地节点和本人节点；节点离线或缺少 CLI 时回退到自动调度"
+              onChange={(e) => {
+                const nodeId = e.target.value
+                setPreferredNodeId(nodeId)
+                const pool = nodeId ? onlineNodes.filter((node) => node.id === nodeId) : onlineNodes
+                const current = clis.find((cli) => cli.id === cliEntryId)
+                if (!current || !pool.some((node) => nodeClis(node).includes(current.command))) {
+                  setCliEntryId(
+                    clis.find((cli) => pool.some((node) => nodeClis(node).includes(cli.command)))
+                      ?.id || '',
+                  )
+                }
+              }}
+              helperText="只选择在线且已批准的 runtime；节点缺少 CLI 时任务等待，不回退控制面"
             >
               <MenuItem value="">自动调度</MenuItem>
               {nodes.map((node) => (
@@ -519,6 +551,11 @@ function AgentDialog({
                 </MenuItem>
               ))}
             </TextField>
+            {availableClis.length === 0 && (
+              <Alert severity="info">
+                当前没有在线 runtime 加载所选 CLI。请先在节点机器安装并登录 CLI，或切换首选节点。
+              </Alert>
+            )}
             <Box>
               <Autocomplete
                 fullWidth
@@ -576,7 +613,7 @@ function AgentDialog({
                   size="small"
                   variant="outlined"
                   onClick={() => void loadModels()}
-                  disabled={modelsLoading || !cliEntryId}
+                  disabled={modelsLoading || !cliEntryId || !currentCliAvailable}
                   startIcon={
                     modelsLoading ? (
                       <CircularProgress size={13} />
@@ -746,7 +783,11 @@ function AgentDialog({
       </DialogContent>
       <DialogActions>
         <Button onClick={onClose}>取消</Button>
-        <Button variant="contained" onClick={save} disabled={!name.trim() || !cliEntryId}>
+        <Button
+          variant="contained"
+          onClick={save}
+          disabled={!name.trim() || !cliEntryId || !currentCliAvailable}
+        >
           保存
         </Button>
       </DialogActions>

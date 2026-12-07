@@ -1,5 +1,5 @@
-//! 调度器：自动认领（原子）+ 租约 + 派发（本地/远程节点）+ 本地运行器。
-use crate::runner::{ProjectSpec, RunOutcome, RunSink, RunSpec, UpstreamSpec};
+//! 调度器：自动认领（原子）+ 租约 + 派发到在线 runtime。
+use crate::runner::{ProjectSpec, RunOutcome, RunSpec, UpstreamSpec};
 use crate::server::SharedState;
 use crate::server::api::{agents, projects};
 use crate::server::domain::{self, MoveOpts};
@@ -9,10 +9,7 @@ use crate::server::gitflow;
 use crate::server::models::{Agent, CliEntry, Node, Project, Run, Task};
 use crate::server::secrets;
 use crate::server::workflow;
-use async_trait::async_trait;
 use serde_json::{Value, json};
-use std::sync::Arc;
-use tokio::sync::mpsc;
 
 pub fn spawn(state: SharedState) {
     {
@@ -77,18 +74,18 @@ async fn pick_assignee(state: &SharedState, task: &Task) -> Option<String> {
     None
 }
 
-/// 节点亲和：本地有所需 CLI 优先本地；否则选在线且具备 CLI 的远程节点。
+/// 节点亲和：只选择在线、已批准且实际加载了智能体所需 CLI 的 runtime。
 pub(crate) async fn pick_node(
     state: &SharedState,
     project: Option<&Project>,
     agent: &Agent,
-) -> String {
+) -> Option<String> {
     let cli = sqlx::query_as::<_, CliEntry>("SELECT * FROM cli_entries WHERE id = ?")
         .bind(&agent.cli_entry_id)
         .fetch_one(&state.db)
         .await
-        .ok();
-    let command = cli.map(|c| c.command).unwrap_or_default();
+        .ok()?;
+    let command = cli.command;
     let has_cli = |caps: &str| -> bool {
         serde_json::from_str::<Value>(caps)
             .ok()
@@ -96,56 +93,31 @@ pub(crate) async fn pick_node(
             .map(|arr| arr.iter().any(|c| c.as_str() == Some(command.as_str())))
             .unwrap_or(false)
     };
-    if let Some(p) = project
-        && p.kind == "local"
-    {
-        return "local".into();
-    }
-    if let Some(preferred) = agent.preferred_node_id.as_deref()
-        && let Ok(node) = sqlx::query_as::<_, Node>(
-            "SELECT n.* FROM nodes n WHERE n.id = ? AND (n.id = 'local' OR EXISTS (
-                SELECT 1 FROM workspace_members wm
-                WHERE wm.workspace_id = ? AND wm.user_id = n.user_id
-             ))",
-        )
-        .bind(preferred)
-        .bind(&agent.workspace_id)
-        .fetch_one(&state.db)
-        .await
-        && node.approved == 1
-        && node.conn_status == "online"
-        && has_cli(&node.capabilities)
-    {
-        return node.id;
-    }
-    let local = sqlx::query_as::<_, Node>("SELECT * FROM nodes WHERE id = 'local'")
-        .fetch_one(&state.db)
-        .await
-        .ok();
-    if let Some(l) = &local
-        && has_cli(&l.capabilities)
-    {
-        return "local".into();
-    }
-    let remotes = sqlx::query_as::<_, Node>(
+    let local_only = project.is_some_and(|project| project.kind == "local");
+    let nodes = sqlx::query_as::<_, Node>(
         "SELECT n.* FROM nodes n
-         WHERE n.approved = 1 AND n.conn_status = 'online' AND n.id != 'local'
-           AND EXISTS (
+         WHERE n.mode = 'runtime' AND n.approved = 1 AND n.conn_status = 'online'
+           AND (n.id = 'local' OR EXISTS (
              SELECT 1 FROM workspace_members wm
              WHERE wm.workspace_id = ? AND wm.user_id = n.user_id
-           )
-         ORDER BY n.last_heartbeat DESC",
+           ))
+         ORDER BY CASE WHEN n.id = 'local' THEN 0 ELSE 1 END, n.last_heartbeat DESC",
     )
     .bind(&agent.workspace_id)
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
-    for n in remotes {
-        if has_cli(&n.capabilities) {
-            return n.id;
-        }
+    let nodes: Vec<Node> = nodes
+        .into_iter()
+        .filter(|node| !local_only || node.id == "local")
+        .filter(|node| has_cli(&node.capabilities))
+        .collect();
+    if let Some(preferred) = agent.preferred_node_id.as_deref()
+        && nodes.iter().any(|node| node.id == preferred)
+    {
+        return Some(preferred.to_string());
     }
-    "local".into()
+    nodes.into_iter().next().map(|node| node.id)
 }
 
 async fn claim_workflow_task(state: &SharedState, task_id: &str) -> ApiResult<Option<Task>> {
@@ -274,7 +246,9 @@ async fn tick(state: &SharedState) -> ApiResult<()> {
             Some(pid) => projects::load_project(state, pid).await.ok(),
             None => None,
         };
-        let node_id = pick_node(state, project.as_ref(), &agent).await;
+        let Some(node_id) = pick_node(state, project.as_ref(), &agent).await else {
+            continue;
+        };
         let run_id = crate::new_id();
         let branch = task
             .branch
@@ -542,278 +516,29 @@ async fn dispatch_inner(
         upstream,
     };
 
-    if run.node_id == "local" {
-        let state = state.clone();
-        let run_id = run_id.to_string();
-        tokio::spawn(async move { run_local(state, run_id, spec).await });
-    } else {
-        let sent = state
-            .nodes
-            .send(
-                &run.node_id,
-                crate::proto::ServerMsg::Dispatch {
-                    spec: Box::new(spec),
-                },
-            )
-            .await;
-        if !sent {
-            return Err(crate::server::error::ApiError::conflict("节点通道不可用"));
-        }
+    let sent = state
+        .nodes
+        .send(
+            &run.node_id,
+            crate::proto::ServerMsg::Dispatch {
+                spec: Box::new(spec),
+            },
+        )
+        .await;
+    if !sent {
+        return Err(crate::server::error::ApiError::conflict("节点通道不可用"));
     }
     Ok(())
 }
 
 pub async fn cancel_run(state: &SharedState, run: &Run) {
-    if run.node_id == "local" {
-        let map = state.local_runs.lock().await;
-        if let Some(tx) = map.get(&run.id) {
-            let _ = tx.send(());
-        }
-    } else {
-        let _ = state
-            .nodes
-            .send(
-                &run.node_id,
-                crate::proto::ServerMsg::Cancel {
-                    run_id: run.id.clone(),
-                },
-            )
-            .await;
-    }
-}
-
-async fn run_local(state: SharedState, run_id: String, mut spec: RunSpec) {
-    let run = match sqlx::query_as::<_, Run>("SELECT * FROM runs WHERE id = ?")
-        .bind(&run_id)
-        .fetch_one(&state.db)
-        .await
-    {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-    let task = match domain::load_task(&state, &run.task_id).await {
-        Ok(t) => t,
-        Err(_) => return,
-    };
-    let project = match run.project_id.clone().or_else(|| task.project_id.clone()) {
-        Some(pid) => projects::load_project(&state, &pid).await.ok(),
-        None => None,
-    };
-    let workdir = if spec.stage_key.is_empty() {
-        crate::git::worktree_dir(&state.data_dir, &task.id)
-    } else {
-        crate::git::stage_worktree_dir(&state.data_dir, &task.id, &spec.stage_key)
-    };
-    let branch = run.branch.clone().unwrap_or_else(|| spec.branch.clone());
-    let base = spec.base_branch.clone();
-    let shared_lock = if task.use_worktree == 0 {
-        if let Some(project) = &project {
-            Some(gitflow::project_lock(&state, &project.id).await)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let _shared_guard = if let Some(lock) = &shared_lock {
-        Some(lock.lock().await)
-    } else {
-        None
-    };
-    let workdir = match gitflow::prepare_workspace(
-        &state,
-        project.as_ref(),
-        &workdir,
-        &branch,
-        base.as_deref(),
-        task.use_worktree != 0,
-        &task.id,
-    )
-    .await
-    {
-        Ok(dir) => dir,
-        Err(e) => {
-            let outcome = RunOutcome {
-                status: "failed".into(),
-                stop_reason: "interrupted".into(),
-                turn_count: 0,
-                session_id: String::new(),
-                error: Some(format!("准备工作区失败: {e:#}")),
-            };
-            gitflow::finish_run(&state, &run_id, outcome, None).await;
-            return;
-        }
-    };
-    crate::git::materialize_upstreams(&workdir, &spec.upstream)
-        .await
-        .ok();
-    spec.workdir = workdir;
-    let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
-    state
-        .local_runs
-        .lock()
-        .await
-        .insert(run_id.clone(), cancel_tx);
-    let sink = Arc::new(LocalSink {
-        state: state.clone(),
-        run_id: run_id.clone(),
-        task_id: task.id.clone(),
-        agent_id: run.agent_id.clone(),
-        policy: spec.policy.clone(),
-    });
-    let outcome = crate::runner::execute(spec, sink, cancel_rx).await;
-    state.local_runs.lock().await.remove(&run_id);
-    gitflow::finish_run(&state, &run_id, outcome, None).await;
-}
-
-/// 本地 Run 的事件/审批/心跳/引导接驳。
-struct LocalSink {
-    state: SharedState,
-    run_id: String,
-    task_id: String,
-    agent_id: String,
-    policy: String,
-}
-
-#[async_trait]
-impl RunSink for LocalSink {
-    async fn emit(&self, kind: &str, payload: Value) {
-        let _ = events::append(
-            &self.state.db,
-            &self.state.broadcast,
-            &self.task_id,
-            kind,
-            &format!("agent:{}", self.agent_id),
-            Some(&self.run_id),
-            payload,
-        )
-        .await;
-        let _ = sqlx::query("UPDATE runs SET last_event_at = ?, lease_expires_at = ? WHERE id = ?")
-            .bind(crate::now())
-            .bind(gitflow::lease_deadline())
-            .bind(&self.run_id)
-            .execute(&self.state.db)
-            .await;
-        let _ = sqlx::query("UPDATE tasks SET lease_expires_at = ? WHERE lease_run_id = ?")
-            .bind(gitflow::lease_deadline())
-            .bind(&self.run_id)
-            .execute(&self.state.db)
-            .await;
-    }
-
-    async fn permission(&self, request: Value) -> String {
-        if self.policy == "full_auto" {
-            return "allow_always".into();
-        }
-        let kind = request
-            .pointer("/toolCall/kind")
-            .and_then(|k| k.as_str())
-            .unwrap_or("");
-        if matches!(kind, "read" | "fetch" | "search" | "think" | "other")
-            && self.policy != "full_auto"
-        {
-            // 只读类自动放行
-            if matches!(kind, "read" | "fetch" | "search" | "think") {
-                return "allow_once".into();
-            }
-        }
-        let approval_id = crate::new_id();
-        let _ =
-            sqlx::query("INSERT INTO approvals (id, run_id, task_id, request) VALUES (?,?,?,?)")
-                .bind(&approval_id)
-                .bind(&self.run_id)
-                .bind(&self.task_id)
-                .bind(request.to_string())
-                .execute(&self.state.db)
-                .await;
-        let _ = events::append(
-            &self.state.db,
-            &self.state.broadcast,
-            &self.task_id,
-            "permission.requested",
-            &format!("agent:{}", self.agent_id),
-            Some(&self.run_id),
-            json!({ "approvalId": approval_id, "request": request }),
-        )
-        .await;
-        // 轮询决策（120s 超时 → 阻塞）
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while std::time::Instant::now() < deadline {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-            let status: Option<String> =
-                sqlx::query_scalar("SELECT status FROM approvals WHERE id = ?")
-                    .bind(&approval_id)
-                    .fetch_optional(&self.state.db)
-                    .await
-                    .ok()
-                    .flatten();
-            match status.as_deref() {
-                Some("approved") => return "allow_once".into(),
-                Some("rejected") => return "reject".into(),
-                _ => {}
-            }
-        }
-        let _ = sqlx::query("UPDATE approvals SET status = 'timeout', decided_at = ? WHERE id = ?")
-            .bind(crate::now())
-            .bind(&approval_id)
-            .execute(&self.state.db)
-            .await;
-        let _ = domain::move_task(
-            &self.state,
-            &self.task_id,
-            "blocked",
-            "system",
-            MoveOpts {
-                reason: Some("工具授权请求超时（120s）".into()),
-                ..Default::default()
+    let _ = state
+        .nodes
+        .send(
+            &run.node_id,
+            crate::proto::ServerMsg::Cancel {
+                run_id: run.id.clone(),
             },
         )
         .await;
-        "reject".into()
-    }
-
-    async fn session_started(&self, session_id: &str) {
-        // 会话一建立就落库：run 进行中/崩溃后都能看到真实 ACP 会话 id（供重试续接）
-        let _ = sqlx::query("UPDATE runs SET acp_session_id = ? WHERE id = ?")
-            .bind(session_id)
-            .bind(&self.run_id)
-            .execute(&self.state.db)
-            .await;
-    }
-
-    async fn heartbeat(&self, turn_count: u32) {
-        let deadline = gitflow::lease_deadline();
-        let _ = sqlx::query(
-            "UPDATE runs SET turn_count = ?, last_event_at = ?, lease_expires_at = ? WHERE id = ?",
-        )
-        .bind(turn_count as i64)
-        .bind(crate::now())
-        .bind(&deadline)
-        .bind(&self.run_id)
-        .execute(&self.state.db)
-        .await;
-        let _ = sqlx::query("UPDATE tasks SET lease_expires_at = ? WHERE lease_run_id = ?")
-            .bind(&deadline)
-            .bind(&self.run_id)
-            .execute(&self.state.db)
-            .await;
-    }
-
-    async fn pending_guidance(&self) -> Vec<String> {
-        let pending = domain::pending_guidance(&self.state, &self.task_id).await;
-        if pending.is_empty() {
-            return vec![];
-        }
-        let _ = events::append(
-            &self.state.db,
-            &self.state.broadcast,
-            &self.task_id,
-            "comment.injected",
-            "system",
-            Some(&self.run_id),
-            json!({ "seqs": pending.iter().map(|(s, _)| s).collect::<Vec<_>>() }),
-        )
-        .await;
-        pending.into_iter().map(|(_, t)| t).collect()
-    }
 }

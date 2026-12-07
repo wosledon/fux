@@ -197,6 +197,8 @@ export interface CliProbeResult {
   entryId: string
   available: boolean
   path?: string | null
+  nodeId?: string | null
+  nodeName?: string | null
 }
 export interface CliDetectResult {
   results: CliProbeResult[]

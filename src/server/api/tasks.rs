@@ -746,42 +746,27 @@ async fn push_branch(
         .await?
     };
 
-    if let Some(run) = &run {
-        if run.node_id == "local" {
-            let workdir = crate::server::gitflow::execution_workdir(
-                &state,
-                &task,
-                run.stage_key.as_deref(),
-                Some(&project),
-            );
-            crate::git::push_to(&workdir, &remote, &branch).await?;
-        } else {
-            let push_spec = crate::runner::PushSpec {
-                run_id: run.id.clone(),
-                task_id: task.id.clone(),
-                stage_key: run.stage_key.clone(),
-                project: Some(crate::runner::ProjectSpec {
-                    project_id: project.id.clone(),
-                    kind: project.kind.clone(),
-                    remote_url: project.remote_url.clone(),
-                    local_path: project.local_path.clone(),
-                    default_branch: project.default_branch.clone(),
-                }),
-                use_worktree: task.use_worktree != 0,
-                branch: branch.clone(),
-            };
-            let result = state
-                .nodes
-                .push(&run.node_id, push_spec)
-                .await
-                .ok_or_else(|| ApiError::conflict("执行节点已离线，无法推送"))?;
-            result.map_err(ApiError::bad_request)?;
-        }
-    } else {
-        let workdir =
-            crate::server::gitflow::execution_workdir(&state, &task, stage_key, Some(&project));
-        crate::git::push_to(&workdir, &remote, &branch).await?;
-    }
+    let run = run.ok_or_else(|| ApiError::conflict("没有可用的执行节点记录，无法推送"))?;
+    let push_spec = crate::runner::PushSpec {
+        run_id: run.id.clone(),
+        task_id: task.id.clone(),
+        stage_key: run.stage_key.clone(),
+        project: Some(crate::runner::ProjectSpec {
+            project_id: project.id.clone(),
+            kind: project.kind.clone(),
+            remote_url: project.remote_url.clone(),
+            local_path: project.local_path.clone(),
+            default_branch: project.default_branch.clone(),
+        }),
+        use_worktree: task.use_worktree != 0,
+        branch: branch.clone(),
+    };
+    let result = state
+        .nodes
+        .push(&run.node_id, push_spec)
+        .await
+        .ok_or_else(|| ApiError::conflict("执行节点已离线，无法推送"))?;
+    result.map_err(ApiError::bad_request)?;
 
     if let Some(delivery) = &delivery {
         sqlx::query("UPDATE deliveries SET pr_url = ?, pr_state = 'open' WHERE id = ?")

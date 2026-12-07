@@ -4,7 +4,8 @@ use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use fux::git;
 use fux::proto::{Capabilities, RuntimeMsg, ServerMsg, probe_clis};
-use fux::runner::{ProjectSpec, RunOutcome, RunSink, RunSpec};
+use fux::runner::{RunSink, RunSpec};
+use fux::runtime::{self, ProjectLocks};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -91,7 +92,6 @@ enum Cmd {
 
 type Perms = Arc<Mutex<HashMap<String, oneshot::Sender<String>>>>;
 type Cancels = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<()>>>>;
-type ProjectLocks = Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>;
 
 #[derive(Debug, Serialize, Deserialize)]
 struct RuntimeConfig {
@@ -561,6 +561,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
             .replace("https://", "wss://")
     );
     let (ws, _) = tokio_tungstenite::connect_async(&ws_url).await?;
+    tracing::info!("runtime WebSocket 握手完成");
     let (mut ws_sink, mut ws_stream) = ws.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<RuntimeMsg>();
 
@@ -674,7 +675,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
                 let tx = tx.clone();
                 let data_dir = data_dir.to_path_buf();
                 tokio::spawn(async move {
-                    let workdir = push_workdir(
+                    let workdir = runtime::push_workdir(
                         &data_dir,
                         &spec.task_id,
                         spec.stage_key.as_deref(),
@@ -693,6 +694,49 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
                     let _ = tx.send(RuntimeMsg::PushResult { request_id, error });
                 });
             }
+            ServerMsg::CheckMerge { request_id, spec } => {
+                let tx = tx.clone();
+                let data_dir = data_dir.to_path_buf();
+                tokio::spawn(async move {
+                    let result = runtime::check_merge(
+                        &data_dir,
+                        &spec.project,
+                        &spec.branch,
+                        &spec.base_branch,
+                    )
+                    .await;
+                    let (merged, head, error) = match result {
+                        Ok((merged, head)) => (merged, head, None),
+                        Err(error) => (false, None, Some(format!("{error:#}"))),
+                    };
+                    let _ = tx.send(RuntimeMsg::MergeCheckResult {
+                        request_id,
+                        merged,
+                        head,
+                        error,
+                    });
+                });
+            }
+            ServerMsg::ProbeModels { request_id, spec } => {
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(75),
+                        runtime::probe_models(&spec),
+                    )
+                    .await;
+                    let (catalog, error) = match result {
+                        Ok(Ok(catalog)) => (Some(catalog), None),
+                        Ok(Err(error)) => (None, Some(format!("{error:#}"))),
+                        Err(_) => (None, Some("探测超时（75s）".into())),
+                    };
+                    let _ = tx.send(RuntimeMsg::ModelProbeResult {
+                        request_id,
+                        catalog,
+                        error,
+                    });
+                });
+            }
             ServerMsg::Ping => {
                 let _ = tx.send(RuntimeMsg::Pong);
             }
@@ -707,91 +751,6 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
     }
     tracing::info!("与控制面断开。");
     Ok(!removed)
-}
-
-fn push_workdir(
-    data_dir: &Path,
-    task_id: &str,
-    stage_key: Option<&str>,
-    project: Option<&ProjectSpec>,
-    use_worktree: bool,
-) -> PathBuf {
-    if use_worktree {
-        return match stage_key {
-            Some(key) => git::stage_worktree_dir(data_dir, task_id, key),
-            None => git::worktree_dir(data_dir, task_id),
-        };
-    }
-    match project {
-        Some(project) if project.kind == "git" => git::checkout_dir(data_dir, &project.project_id),
-        Some(project) => PathBuf::from(project.local_path.clone().unwrap_or_default()),
-        None => data_dir.join("workspaces").join(task_id),
-    }
-}
-
-async fn prepare_workdir(data_dir: &Path, spec: &RunSpec) -> anyhow::Result<PathBuf> {
-    let base = spec
-        .base_branch
-        .clone()
-        .or_else(|| spec.project.as_ref().map(|p| p.default_branch.clone()))
-        .unwrap_or_else(|| "main".into());
-    let dir = if !spec.use_worktree {
-        match &spec.project {
-            Some(p) if p.kind == "git" => {
-                let repo = git::checkout_dir(data_dir, &p.project_id);
-                git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
-                git::prepare_shared_checkout(&repo, &spec.branch, &base).await?;
-                repo
-            }
-            Some(p) => {
-                let lp = std::path::PathBuf::from(p.local_path.clone().unwrap_or_default());
-                if git::is_repo(&lp).await {
-                    git::prepare_shared_checkout(&lp, &spec.branch, &base).await?;
-                }
-                lp
-            }
-            None => {
-                let dir = data_dir.join("workspaces").join(&spec.task_id);
-                tokio::fs::create_dir_all(&dir).await?;
-                if !git::is_repo(&dir).await {
-                    git::init_repo(&dir).await?;
-                }
-                dir
-            }
-        }
-    } else {
-        let wt = if spec.stage_key.is_empty() {
-            git::worktree_dir(data_dir, &spec.task_id)
-        } else {
-            git::stage_worktree_dir(data_dir, &spec.task_id, &spec.stage_key)
-        };
-        match &spec.project {
-            Some(p) if p.kind == "git" => {
-                let repo = git::checkout_dir(data_dir, &p.project_id);
-                git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
-                git::prepare_worktree(&repo, &wt, &spec.branch, &base).await?;
-            }
-            Some(p) => {
-                let lp = std::path::Path::new(p.local_path.as_deref().unwrap_or(""));
-                if git::is_repo(lp).await {
-                    git::prepare_worktree(lp, &wt, &spec.branch, &base).await?;
-                } else if !wt.exists() {
-                    git::copy_dir_recursive(lp, &wt)?;
-                    git::init_repo(&wt).await?;
-                    git::commit_all(&wt, "fux: baseline").await.ok();
-                }
-            }
-            None => {
-                tokio::fs::create_dir_all(&wt).await?;
-                if !git::is_repo(&wt).await {
-                    git::init_repo(&wt).await?;
-                }
-            }
-        }
-        wt
-    };
-    git::materialize_upstreams(&dir, &spec.upstream).await.ok();
-    Ok(dir)
 }
 
 struct RemoteSink {
@@ -864,45 +823,6 @@ async fn execute_run(
     data_dir: PathBuf,
 ) {
     let run_id = spec.run_id.clone();
-    let shared_lock = if !spec.use_worktree {
-        match &spec.project {
-            Some(project) => {
-                let mut locks = project_locks.lock().await;
-                Some(
-                    locks
-                        .entry(project.project_id.clone())
-                        .or_insert_with(|| Arc::new(Mutex::new(())))
-                        .clone(),
-                )
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
-    let _shared_guard = if let Some(lock) = &shared_lock {
-        Some(lock.lock().await)
-    } else {
-        None
-    };
-    let workdir = match prepare_workdir(&data_dir, &spec).await {
-        Ok(w) => w,
-        Err(e) => {
-            let _ = tx.send(RuntimeMsg::Finish {
-                run_id,
-                status: "failed".into(),
-                stop_reason: "interrupted".into(),
-                turn_count: 0,
-                session_id: String::new(),
-                pushed: false,
-                head: None,
-                error: Some(format!("准备工作区失败: {e:#}")),
-            });
-            return;
-        }
-    };
-    let mut spec = spec;
-    spec.workdir = workdir.clone();
     let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
     cancels.lock().await.insert(run_id.clone(), cancel_tx);
     let sink = Arc::new(RemoteSink {
@@ -911,42 +831,17 @@ async fn execute_run(
         perms,
         session: tokio::sync::Mutex::new(String::new()),
     });
-    let outcome: RunOutcome = fux::runner::execute(spec.clone(), sink, cancel_rx).await;
+    let execution = runtime::execute(spec, data_dir, project_locks, sink, cancel_rx).await;
     cancels.lock().await.remove(&run_id);
-
-    // 完成 → 仅提交；是否推送由审核阶段人工决定。
-    let pushed = false;
-    let mut head = None;
-    let mut error = outcome.error.clone();
-    if outcome.status == "finished" && git::is_repo(&workdir).await {
-        match git::commit_all(&workdir, &format!("fux(task): {}", spec.title)).await {
-            Ok(h) => head = h,
-            Err(e) => error = Some(format!("git commit 失败: {e:#}")),
-        }
-        // 无新提交时仍上报分支 HEAD，供下游节点引用产物
-        if head.is_none() && error.is_none() {
-            head = git::git(&workdir, &["rev-parse", "HEAD"]).await.ok();
-        }
-    }
-    let status = if outcome.status == "finished" && error.is_some() {
-        "failed".to_string()
-    } else {
-        outcome.status.clone()
-    };
-    let stop_reason = if status == "failed" && outcome.status == "finished" {
-        "interrupted".to_string()
-    } else {
-        outcome.stop_reason.clone()
-    };
     let _ = tx.send(RuntimeMsg::Finish {
         run_id,
-        status,
-        stop_reason,
-        turn_count: outcome.turn_count,
-        session_id: outcome.session_id.clone(),
-        pushed,
-        head,
-        error,
+        status: execution.outcome.status,
+        stop_reason: execution.outcome.stop_reason,
+        turn_count: execution.outcome.turn_count,
+        session_id: execution.outcome.session_id,
+        pushed: false,
+        head: execution.head,
+        error: execution.outcome.error,
     });
 }
 

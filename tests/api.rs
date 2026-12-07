@@ -1,13 +1,79 @@
 //! 集成测试：API 全流程 / 状态机闭环 / mock agent 端到端 / 质量阀。
 use actix_web::{App, test, web};
+use async_trait::async_trait;
+use fux::proto::{RuntimeMsg, ServerMsg};
+use fux::runner::RunSink;
 use fux::server::{AppState, NodeRegistry, api, db, scheduler, watchdog};
 use serde_json::{Value, json};
-use std::collections::HashSet;
-use tokio::sync::{Mutex, broadcast};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc};
 
 struct Ctx {
     state: web::Data<AppState>,
     _dir: tempfile::TempDir,
+}
+
+struct TestRuntimeSink {
+    state: web::Data<AppState>,
+    run_id: String,
+    policy: String,
+    session: tokio::sync::Mutex<String>,
+}
+
+#[async_trait]
+impl RunSink for TestRuntimeSink {
+    async fn emit(&self, kind: &str, payload: Value) {
+        fux::server::nodes_ws::handle_msg(
+            &self.state,
+            "local",
+            RuntimeMsg::Event {
+                run_id: self.run_id.clone(),
+                kind: kind.to_string(),
+                payload,
+            },
+        )
+        .await;
+    }
+
+    async fn permission(&self, request: Value) -> String {
+        fux::runner::decide_permission(&self.policy, &request)
+    }
+
+    async fn heartbeat(&self, turn_count: u32) {
+        fux::server::nodes_ws::handle_msg(
+            &self.state,
+            "local",
+            RuntimeMsg::RunState {
+                run_id: self.run_id.clone(),
+                status: "running".into(),
+                stop_reason: String::new(),
+                turn_count,
+                session_id: self.session.lock().await.clone(),
+            },
+        )
+        .await;
+    }
+
+    async fn session_started(&self, session_id: &str) {
+        *self.session.lock().await = session_id.to_string();
+        fux::server::nodes_ws::handle_msg(
+            &self.state,
+            "local",
+            RuntimeMsg::RunState {
+                run_id: self.run_id.clone(),
+                status: "running".into(),
+                stop_reason: String::new(),
+                turn_count: 0,
+                session_id: session_id.to_string(),
+            },
+        )
+        .await;
+    }
+
+    async fn pending_guidance(&self) -> Vec<String> {
+        vec![]
+    }
 }
 
 async fn setup() -> Ctx {
@@ -20,10 +86,155 @@ async fn setup() -> Ctx {
         data_dir: dir.path().to_path_buf(),
         broadcast,
         nodes: NodeRegistry::default(),
-        local_runs: Mutex::new(std::collections::HashMap::new()),
-        project_locks: Mutex::new(std::collections::HashMap::new()),
         assistant_pool: Default::default(),
         api_base: "http://127.0.0.1:8080".into(),
+    });
+    let mock_bin = env!("CARGO_BIN_EXE_fux-mock-agent");
+    let capabilities = json!({
+        "os": "test",
+        "clis": [mock_bin, "fux-mock-agent"],
+        "projectPaths": [],
+        "load": 0,
+    });
+    sqlx::query(
+        "INSERT INTO nodes (id, name, mode, token, approved, conn_status, capabilities) \
+         VALUES ('local', '测试 runtime', 'runtime', 'test-token', 1, 'online', ?)",
+    )
+    .bind(capabilities.to_string())
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    state.nodes.register("local", tx).await;
+    let runtime_state = state.clone();
+    tokio::spawn(async move {
+        let cancels: Arc<tokio::sync::Mutex<HashSet<String>>> =
+            Arc::new(tokio::sync::Mutex::new(HashSet::new()));
+        let mut cancel_senders: HashMap<String, mpsc::UnboundedSender<()>> = HashMap::new();
+        while let Some(message) = rx.recv().await {
+            match message {
+                ServerMsg::Dispatch { spec } => {
+                    let run_id = spec.run_id.clone();
+                    let (cancel_tx, cancel_rx) = mpsc::unbounded_channel();
+                    cancel_senders.insert(run_id.clone(), cancel_tx);
+                    let state = runtime_state.clone();
+                    let cancels = cancels.clone();
+                    tokio::spawn(async move {
+                        let policy = spec.policy.clone();
+                        let sink = Arc::new(TestRuntimeSink {
+                            state: state.clone(),
+                            run_id: run_id.clone(),
+                            policy,
+                            session: tokio::sync::Mutex::new(String::new()),
+                        });
+                        let execution = fux::runtime::execute(
+                            *spec,
+                            state.data_dir.clone(),
+                            Default::default(),
+                            sink,
+                            cancel_rx,
+                        )
+                        .await;
+                        fux::server::nodes_ws::handle_msg(
+                            &state,
+                            "local",
+                            RuntimeMsg::Finish {
+                                run_id: run_id.clone(),
+                                status: execution.outcome.status,
+                                stop_reason: execution.outcome.stop_reason,
+                                turn_count: execution.outcome.turn_count,
+                                session_id: execution.outcome.session_id,
+                                pushed: false,
+                                head: execution.head,
+                                error: execution.outcome.error,
+                            },
+                        )
+                        .await;
+                        cancels.lock().await.remove(&run_id);
+                    });
+                }
+                ServerMsg::Cancel { run_id } => {
+                    if let Some(cancel) = cancel_senders.remove(&run_id) {
+                        let _ = cancel.send(());
+                    }
+                }
+                ServerMsg::Push { request_id, spec } => {
+                    let state = runtime_state.clone();
+                    tokio::spawn(async move {
+                        let workdir = fux::runtime::push_workdir(
+                            &state.data_dir,
+                            &spec.task_id,
+                            spec.stage_key.as_deref(),
+                            spec.project.as_ref(),
+                            spec.use_worktree,
+                        );
+                        let remote = spec
+                            .project
+                            .as_ref()
+                            .and_then(|project| project.remote_url.as_deref())
+                            .unwrap_or("origin");
+                        let error = fux::git::push_to(&workdir, remote, &spec.branch)
+                            .await
+                            .err()
+                            .map(|error| format!("{error:#}"));
+                        fux::server::nodes_ws::handle_msg(
+                            &state,
+                            "local",
+                            RuntimeMsg::PushResult { request_id, error },
+                        )
+                        .await;
+                    });
+                }
+                ServerMsg::CheckMerge { request_id, spec } => {
+                    let state = runtime_state.clone();
+                    tokio::spawn(async move {
+                        let result = fux::runtime::check_merge(
+                            &state.data_dir,
+                            &spec.project,
+                            &spec.branch,
+                            &spec.base_branch,
+                        )
+                        .await;
+                        let (merged, head, error) = match result {
+                            Ok((merged, head)) => (merged, head, None),
+                            Err(error) => (false, None, Some(format!("{error:#}"))),
+                        };
+                        fux::server::nodes_ws::handle_msg(
+                            &state,
+                            "local",
+                            RuntimeMsg::MergeCheckResult {
+                                request_id,
+                                merged,
+                                head,
+                                error,
+                            },
+                        )
+                        .await;
+                    });
+                }
+                ServerMsg::ProbeModels { request_id, spec } => {
+                    let state = runtime_state.clone();
+                    tokio::spawn(async move {
+                        let result = fux::runtime::probe_models(&spec).await;
+                        let (catalog, error) = match result {
+                            Ok(catalog) => (Some(catalog), None),
+                            Err(error) => (None, Some(format!("{error:#}"))),
+                        };
+                        fux::server::nodes_ws::handle_msg(
+                            &state,
+                            "local",
+                            RuntimeMsg::ModelProbeResult {
+                                request_id,
+                                catalog,
+                                error,
+                            },
+                        )
+                        .await;
+                    });
+                }
+                _ => {}
+            }
+        }
     });
     Ctx { state, _dir: dir }
 }
@@ -1983,6 +2194,23 @@ async fn cli_detect_reports_workspace_entries_and_enforces_rbac() {
     assert!(v["availableCount"].as_u64().unwrap() >= 1);
     assert!(v["detectedAt"].as_str().is_some());
 
+    sqlx::query("UPDATE nodes SET capabilities = '{}' WHERE id = 'local'")
+        .execute(&ctx.state.db)
+        .await
+        .unwrap();
+    let (s, v) = call(&app, auth(test::TestRequest::get().uri(&uri), &owner)).await;
+    assert_eq!(s, 200);
+    let detected = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|result| result["entryId"] == cli_id)
+        .unwrap();
+    assert_eq!(
+        detected["available"], false,
+        "节点未加载 CLI 时不应显示可用"
+    );
+
     let outsider = register(&app, "detect2").await;
     let (s, _) = call(&app, auth(test::TestRequest::get().uri(&uri), &outsider)).await;
     assert_eq!(s, 403, "非成员不可探测工作区 CLI");
@@ -2012,7 +2240,9 @@ async fn cli_models_probe_reads_acp_config_options() {
     let (s, v) = call(
         &app,
         auth(
-            test::TestRequest::post().uri(&format!("/api/v1/cli-entries/{cli_id}/models")),
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/cli-entries/{cli_id}/models"))
+                .set_json(json!({})),
             &owner,
         ),
     )
@@ -2024,6 +2254,63 @@ async fn cli_models_probe_reads_acp_config_options() {
     assert_eq!(models[0]["id"], "mock-fast");
     assert_eq!(v["catalog"]["currentModelId"], "mock-fast");
     assert_eq!(v["catalog"]["efforts"].as_array().unwrap().len(), 3);
+}
+
+#[actix_web::test]
+async fn scheduler_waits_when_no_runtime_has_required_cli() {
+    let ctx = setup().await;
+    let app = app!(ctx);
+    let owner = register(&app, "wait-node").await;
+    let (ws, board) = create_ws(&app, &owner).await;
+    let (s, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{ws}/agents"))
+                .set_json(json!({ "name": "等待节点", "cliEntryId": "cli-mock" })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{agent}");
+    let agent_id = agent["id"].as_str().unwrap();
+    let (s, task) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri("/api/v1/tasks")
+                .set_json(json!({
+                    "boardId": board,
+                    "title": "等待可用节点",
+                    "assigneeAgentId": agent_id,
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "{task}");
+    let task_id = task["id"].as_str().unwrap().to_string();
+    fux::server::domain::move_task(&ctx.state, &task_id, "ready", "system", Default::default())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE nodes SET conn_status = 'offline', capabilities = '{}' WHERE id = 'local'")
+        .execute(&ctx.state.db)
+        .await
+        .unwrap();
+
+    scheduler::spawn(ctx.state.clone());
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+    let task = fux::server::domain::load_task(&ctx.state, &task_id)
+        .await
+        .unwrap();
+    assert_eq!(task.status, "ready", "无可用 runtime 时任务应保持等待");
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM runs WHERE task_id = ?")
+        .bind(&task_id)
+        .fetch_one(&ctx.state.db)
+        .await
+        .unwrap();
+    assert_eq!(runs, 0, "不应在控制面创建本地执行 Run");
 }
 
 /// 会话恢复：CLI 声明 loadSession 时，带 resume_session_id 的 run 必须走 session/load

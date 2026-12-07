@@ -7,6 +7,7 @@
 ## 核心原则
 
 - **不自建 Agent loop**：一切智能体（含 AI 助理）绑定 ACP CLI + 模型 + 推理强度
+- **任务执行交给 runtime**：任务、调度和事件由 Fux 控制面负责；任务 Run 的 clone / worktree / ACP 运行 / commit / push / 合并检测全部在 runtime 节点执行
 - **不接 Git 平台 API**：git 原生（worktree / push / 合并检测），凭据用户在节点自理
 - **不做集群**：单控制面 + runtime 安装即注册（出站 WS，浏览器授权后自动上线）
 - **不做成本预算**：质量阀防失控（循环 / 停滞 / 中断 / 硬上限熔断）
@@ -29,8 +30,9 @@ src/
   lib.rs             共享库
   acp.rs             ACP Client（NDJSON framing、权限请求、取消）
   git.rs             git 工具（worktree/push/合并检测/PR 链接推导）
-  proto.rs           节点通道协议 + CLI 探测
-  runner.rs          通用运行器（RunSink 抽象，本地/远程共用）
+  proto.rs           节点通道协议 + CLI 能力上报
+  runner.rs          通用 ACP 运行器（RunSink 抽象）
+  runtime.rs         runtime 执行层：仓库检出、worktree、提交、推送、合并检测、模型探测
   server/            控制面：api/ 调度器 质量阀 事件溯源 节点WS 助理
   cmd/               辅助二进制（显式 [[bin]]，autobins=false）
     fux-runtime.rs     节点执行器：安装即注册
@@ -59,7 +61,7 @@ $env:FUX_MASTER_KEY = "change-me-too"  # 密钥库加密，生产必设
 .\target\debug\fux.exe                 # 前端与 API 同端口：http://localhost:8080
 ```
 
-浏览器打开 http://localhost:8080 → 注册 → 新建工作区。开发前端时可单独运行 `cd frontend; npm run dev`。
+浏览器打开 http://localhost:8080 → 注册 → 新建工作区。控制面启动时会自动拉起同机 `fux-runtime` 作为「本地 runtime」；只有节点在线且上报了所需 CLI 时才派发任务。开发前端时可单独运行 `cd frontend; npm run dev`。
 
 ### 飞书登录
 
@@ -93,7 +95,7 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 | Copilot CLI | `copilot --acp --stdio`（原生，preview） | `/login` 或 `COPILOT_GITHUB_TOKEN`（支持 BYOK） |
 | Qwen Code  | `qwen --acp`（原生 ACP）               | API Key / Provider 配置                        |
 
-在「CLI 接入」页探测可用性，创建智能体时绑定并设置模型/推理强度（OpenCode/Qwen 模型走 ACP 配置项，Copilot/Qwen 推理强度走启动参数）。
+在「CLI 接入」页查看在线 runtime 节点上报的 CLI 能力；创建智能体时按首选节点过滤可绑定 CLI，模型目录也由对应节点实际启动 ACP 读取。节点未安装、未登录或缺少仓库权限时，任务会等待或失败，不会回退到控制面执行。
 
 ### 多节点
 
@@ -103,8 +105,8 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
    - macOS / Linux：`curl -fsSL http://<控制面>:8080/runtime/install-runtime.sh | bash -s -- --base-url http://<控制面>:8080/runtime --join`
    - 也可从 [Releases](https://github.com/wosledon/fux/releases/latest) 手动下载对应平台的压缩包
 3. 在浏览器登录并点击「授权此节点」即可完成注册并自动上线；runtime 默认后台运行，可用 `fux-runtime status` 查看状态
-4. 节点归属于授权用户；工作区管理员可查看全部节点，调度按「项目本地性 → CLI 能力 → 工作区成员节点」亲和分发
-5. 节点失联 → 租约过期任务自动回收（重试≤3 后阻塞）
+4. 节点归属于授权用户；工作区管理员可查看全部节点，调度按「项目本地性 → 节点在线/批准 → CLI 实际能力 → 工作区成员节点」选择
+5. 没有匹配节点时任务保持等待；节点失联 → 租约过期任务自动回收（重试≤3 后阻塞）
 
 安装目录、升级与服务化配置见 [`docs/RUNTIME.md`](docs/RUNTIME.md)。
 
@@ -113,7 +115,7 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 ```powershell
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test    # 54/54：状态机/RBAC/工作流/实例快照/条件分支/并发收敛/任务模板/runtime 重连配置/Copilot 导入/Qwen CLI/mock 端到端/质量阀
+cargo test    # 64/64：状态机/RBAC/工作流/实例快照/条件分支/并发收敛/任务模板/runtime 能力调度/Copilot 导入/Qwen CLI/mock 端到端/质量阀
 cd frontend; npm run lint
 cd frontend; npm run format:check
 cd frontend; npm run build   # tsc + vite + runtime 静态资源
@@ -124,6 +126,7 @@ cd frontend; npm run build   # tsc + vite + runtime 静态资源
 - **状态机**（`server/domain.rs`）：T1–T11 显式转移表，非法转移 409；用户/智能体/系统权限分离；乐观锁防并发冲突
 - **事件溯源**：`task_events` 单调 seq，SSE `Last-Event-ID` 续传；时间线=事件投影
 - **认领租约**：原子 UPDATE 认领，10s 心跳/30s 租约，过期回收
+- **runtime 执行边界**：控制面只派发 RunSpec；节点负责 clone/fetch/worktree、ACP CLI、提交、推送和合并检测。CLI 可用性与模型目录均以节点上报/探测结果为准
 - **工作流**：`workflows` 模板（发起变量 + 智能体/逻辑节点 DAG + 节点级重试）+ `runs` 节点实例，依赖满足即并行；发起时保存实例快照，模板后续编辑/删除不影响运行中的任务；看板卡片显示工作流，详情可看每个节点的状态与过程
 - **任务模板**：结构化变量与默认项目/优先级/标签/指派/入口泳道，建卡与工作流发起均可复用，支持从任务另存为类型
 - **Copilot 兼容**：项目页可导入 `.github` 的 instructions、agents 与 skills；非 Copilot CLI 自动注入项目指令，Copilot CLI 使用原生 `.github` 读取
@@ -136,7 +139,7 @@ cd frontend; npm run build   # tsc + vite + runtime 静态资源
 | 变量           | 默认             | 说明                    |
 | -------------- | ---------------- | ----------------------- |
 | FUX_ADDR       | 0.0.0.0:8080     | 监听地址                |
-| FUX_DATA_DIR   | ./data           | 数据/检出/worktree 目录 |
+| FUX_DATA_DIR   | ./data           | 控制面数据目录；本地 runtime 数据位于 `data/local-runtime` |
 | FUX_FRONTEND_DIR | ./frontend/dist | 前端静态目录            |
 | FUX_CONFIG_FILE | fux.toml | 配置文件路径 |
 | FUX_JWT_SECRET | dev 默认（告警） | JWT 签名                |

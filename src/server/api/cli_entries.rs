@@ -1,9 +1,8 @@
-//! ACP CLI 条目管理、本机可用性探测与模型目录读取。
-use crate::acp::AcpClient;
+//! ACP CLI 条目管理、节点能力探测与模型目录读取。
 use crate::server::SharedState;
 use crate::server::auth::{AuthUser, require};
 use crate::server::error::{ApiError, ApiResult};
-use crate::server::models::CliEntry;
+use crate::server::models::{CliEntry, Node};
 use crate::server::secrets;
 use actix_web::{HttpResponse, web};
 use serde::Deserialize;
@@ -19,6 +18,12 @@ struct EntryQuery {
 #[serde(rename_all = "camelCase")]
 struct DetectQuery {
     workspace_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeProbeReq {
+    node_id: Option<String>,
 }
 
 async fn list(
@@ -52,7 +57,47 @@ async fn list(
     Ok(HttpResponse::Ok().json(rows))
 }
 
-/// 批量探测当前工作区可见的 CLI，供接入页打开时自动扫描。
+async fn visible_nodes(
+    state: &SharedState,
+    user_id: &str,
+    workspace_id: Option<&str>,
+) -> Vec<Node> {
+    let sql = "SELECT * FROM nodes WHERE mode = 'runtime' AND approved = 1 AND conn_status = 'online'                AND (id = 'local' OR user_id = ? OR user_id IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?))                ORDER BY CASE WHEN id = 'local' THEN 0 ELSE 1 END, last_heartbeat DESC";
+    sqlx::query_as::<_, Node>(sql)
+        .bind(user_id)
+        .bind(workspace_id.unwrap_or(""))
+        .fetch_all(&state.db)
+        .await
+        .unwrap_or_default()
+}
+
+fn node_has_cli(node: &Node, command: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(&node.capabilities)
+        .ok()
+        .and_then(|value| value.get("clis").and_then(|clis| clis.as_array()).cloned())
+        .map(|clis| clis.iter().any(|cli| cli.as_str() == Some(command)))
+        .unwrap_or(false)
+}
+
+async fn pick_cli_node(
+    state: &SharedState,
+    user_id: &str,
+    workspace_id: Option<&str>,
+    command: &str,
+    preferred_node_id: Option<&str>,
+) -> Option<Node> {
+    let nodes = visible_nodes(state, user_id, workspace_id).await;
+    if let Some(preferred) = preferred_node_id
+        && let Some(node) = nodes
+            .iter()
+            .find(|node| node.id == preferred && node_has_cli(node, command))
+    {
+        return Some(node.clone());
+    }
+    nodes.into_iter().find(|node| node_has_cli(node, command))
+}
+
+/// 批量读取工作区可见节点上报的 CLI 能力。
 async fn detect(
     state: SharedState,
     user: AuthUser,
@@ -65,19 +110,21 @@ async fn detect(
     .bind(&query.workspace_id)
     .fetch_all(&state.db)
     .await?;
+    let nodes = visible_nodes(&state, &user.id, Some(&query.workspace_id)).await;
     let total = entries.len();
     let mut available_count = 0;
     let mut results = Vec::with_capacity(total);
     for entry in entries {
-        let path =
-            crate::acp::resolve_command(&entry.command).map(|p| p.to_string_lossy().to_string());
-        if path.is_some() {
+        let node = nodes.iter().find(|node| node_has_cli(node, &entry.command));
+        if node.is_some() {
             available_count += 1;
         }
         results.push(json!({
             "entryId": entry.id,
-            "available": path.is_some(),
-            "path": path,
+            "available": node.is_some(),
+            "path": node.map(|node| node.name.clone()),
+            "nodeId": node.map(|node| node.id.clone()),
+            "nodeName": node.map(|node| node.name.clone()),
         }));
     }
     Ok(HttpResponse::Ok().json(json!({
@@ -123,27 +170,33 @@ async fn create(
     Ok(HttpResponse::Ok().json(e))
 }
 
-/// 探测 CLI 是否安装（节点上线前 probe）。
+/// 按节点上报能力确认 CLI 是否可用。
 async fn probe(
     state: SharedState,
     user: AuthUser,
     path: web::Path<String>,
+    body: web::Json<NodeProbeReq>,
 ) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
-    let e = sqlx::query_as::<_, CliEntry>("SELECT * FROM cli_entries WHERE id = ?")
-        .bind(&id)
+    let entry = sqlx::query_as::<_, CliEntry>("SELECT * FROM cli_entries WHERE id = ?")
+        .bind(id)
         .fetch_one(&state.db)
         .await?;
-    if let Some(ws) = &e.workspace_id {
+    if let Some(ws) = &entry.workspace_id {
         require(&state.db, ws, &user.id, "member").await?;
     }
-    let _ = user;
-    match crate::acp::resolve_command(&e.command) {
-        Some(p) => {
-            Ok(HttpResponse::Ok().json(json!({ "available": true, "path": p.to_string_lossy() })))
-        }
-        None => Ok(HttpResponse::Ok().json(json!({ "available": false }))),
-    }
+    let node = pick_cli_node(
+        &state,
+        &user.id,
+        entry.workspace_id.as_deref(),
+        &entry.command,
+        body.node_id.as_deref(),
+    )
+    .await;
+    Ok(HttpResponse::Ok().json(match node {
+        Some(node) => json!({ "available": true, "path": node.name, "nodeId": node.id }),
+        None => json!({ "available": false }),
+    }))
 }
 
 async fn delete(
@@ -169,73 +222,72 @@ async fn delete(
     Ok(HttpResponse::Ok().json(json!({ "ok": true })))
 }
 
-/// 通过 ACP 建立一次临时会话，读取 CLI 声明的模型 / 推理强度目录。
-async fn probe_models(
-    command: &str,
-    args: &[String],
-    env: &[(String, String)],
-    cwd: &std::path::Path,
-) -> anyhow::Result<serde_json::Value> {
-    let mut client = AcpClient::spawn(command, args, env, cwd).await?;
-    let mut updates = client.take_updates();
-    client.initialize().await?;
-    let mut session = client.new_session_full(cwd, vec![]).await?;
-    // 部分 agent 在 session/new 之后才用 config_option_update 下发完整配置项
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1200);
-    while let Ok(Some(u)) = tokio::time::timeout_at(deadline, updates.recv()).await {
-        if u.pointer("/update/sessionUpdate").and_then(|v| v.as_str())
-            == Some("config_option_update")
-        {
-            crate::acp::merge_config_options(&mut session, &u);
-        }
-    }
-    let catalog = crate::acp::session_catalog(&session);
-    client.kill().await;
-    Ok(catalog)
-}
-
-/// 探测 CLI 的 ACP 模型目录（供智能体编辑时下拉选择）。
+/// 请求在线节点探测 CLI 的 ACP 模型目录。
 async fn models(
     state: SharedState,
     user: AuthUser,
     path: web::Path<String>,
+    body: web::Json<NodeProbeReq>,
 ) -> ApiResult<HttpResponse> {
     let id = path.into_inner();
-    let e = sqlx::query_as::<_, CliEntry>("SELECT * FROM cli_entries WHERE id = ?")
-        .bind(&id)
+    let entry = sqlx::query_as::<_, CliEntry>("SELECT * FROM cli_entries WHERE id = ?")
+        .bind(id)
         .fetch_one(&state.db)
         .await?;
-    if let Some(ws) = &e.workspace_id {
+    if let Some(ws) = &entry.workspace_id {
         require(&state.db, ws, &user.id, "member").await?;
     }
-    let args: Vec<String> = serde_json::from_str(&e.args).unwrap_or_default();
-    let mut env: Vec<(String, String)> = secrets::cli_env_plain(&e.env_template)
+    let Some(node) = pick_cli_node(
+        &state,
+        &user.id,
+        entry.workspace_id.as_deref(),
+        &entry.command,
+        body.node_id.as_deref(),
+    )
+    .await
+    else {
+        return Ok(HttpResponse::Ok().json(json!({
+            "available": false,
+            "error": "没有在线节点加载该 CLI",
+        })));
+    };
+    let args: Vec<String> = serde_json::from_str(&entry.args).unwrap_or_default();
+    let mut env: Vec<(String, String)> = secrets::cli_env_plain(&entry.env_template)
         .as_object()
-        .map(|m| {
-            m.into_iter()
-                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string()))
+        .map(|values| {
+            values
+                .iter()
+                .map(|(key, value)| (key.clone(), value.as_str().unwrap_or("").to_string()))
                 .collect()
         })
         .unwrap_or_default();
-    crate::acp::tweak_env(&e.kind, &mut env);
-    let cwd = std::env::temp_dir().join(format!("fux-models-{}", crate::new_id()));
-    tokio::fs::create_dir_all(&cwd).await.ok();
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(75),
-        probe_models(&e.command, &args, &env, &cwd),
-    )
-    .await;
-    let _ = tokio::fs::remove_dir_all(&cwd).await;
+    crate::acp::tweak_env(&entry.kind, &mut env);
+    let result = state
+        .nodes
+        .probe_models(
+            &node.id,
+            crate::runner::ModelProbeSpec {
+                command: entry.command,
+                args,
+                env,
+                cli_kind: entry.kind,
+            },
+        )
+        .await;
     match result {
-        Ok(Ok(catalog)) => {
-            Ok(HttpResponse::Ok().json(json!({ "available": true, "catalog": catalog })))
-        }
-        Ok(Err(err)) => {
-            Ok(HttpResponse::Ok().json(json!({ "available": false, "error": format!("{err:#}") })))
-        }
-        Err(_) => {
-            Ok(HttpResponse::Ok().json(json!({ "available": false, "error": "探测超时（75s）" })))
-        }
+        Some(Ok(catalog)) => Ok(HttpResponse::Ok().json(json!({
+            "available": true,
+            "catalog": catalog,
+            "nodeId": node.id,
+        }))),
+        Some(Err(error)) => Ok(HttpResponse::Ok().json(json!({
+            "available": false,
+            "error": error,
+        }))),
+        None => Ok(HttpResponse::Ok().json(json!({
+            "available": false,
+            "error": "模型探测节点已离线",
+        }))),
     }
 }
 

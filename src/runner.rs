@@ -92,6 +92,25 @@ pub struct PushSpec {
     pub branch: String,
 }
 
+/// 请求执行节点检测分支是否已并入目标分支。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeCheckSpec {
+    pub project: ProjectSpec,
+    pub branch: String,
+    pub base_branch: String,
+}
+
+/// 请求节点启动一次临时 ACP 会话，读取模型目录。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelProbeSpec {
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub cli_kind: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunOutcome {

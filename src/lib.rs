@@ -4,6 +4,7 @@ pub mod acp;
 pub mod git;
 pub mod proto;
 pub mod runner;
+pub mod runtime;
 pub mod server;
 
 pub fn now() -> String {

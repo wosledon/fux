@@ -47,7 +47,7 @@ async fn encrypt_legacy_cli_env(pool: &SqlitePool) -> Result<()> {
     Ok(())
 }
 
-/// 默认 CLI 条目（PRD FR-09 首批五个 + 演示 mock）与本地节点。
+/// 默认 CLI 条目（PRD FR-09 首批五个 + 演示 mock）。
 async fn seed(pool: &SqlitePool) -> Result<()> {
     let defaults = [
         ("cli-codex", "Codex", "codex", "codex-acp", "[]"),
@@ -87,17 +87,5 @@ async fn seed(pool: &SqlitePool) -> Result<()> {
         .execute(pool)
         .await?;
     }
-    let caps = serde_json::json!({
-        "os": std::env::consts::OS,
-        "clis": crate::proto::probe_clis(),
-        "projectPaths": [],
-        "load": 0,
-    });
-    sqlx::query(
-        "INSERT INTO nodes (id, name, mode, token, approved, conn_status, capabilities) VALUES ('local', '本地节点（控制面）', 'local', '', 1, 'online', ?) ON CONFLICT(id) DO UPDATE SET capabilities=excluded.capabilities, conn_status='online'",
-    )
-    .bind(caps.to_string())
-    .execute(pool)
-    .await?;
     Ok(())
 }

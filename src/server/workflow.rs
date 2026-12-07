@@ -1439,7 +1439,9 @@ async fn start_stage(
         },
         None => None,
     };
-    let node_id = scheduler::pick_node(state, project.as_ref(), &agent).await;
+    let Some(node_id) = scheduler::pick_node(state, project.as_ref(), &agent).await else {
+        return Ok(false);
+    };
     let idx = stages.iter().position(|s| s.key == stage.key).unwrap_or(0) as i64;
     let branch = format!(
         "fux/task-{}/{}",
@@ -1890,23 +1892,44 @@ pub async fn check_deliveries(state: &SharedState, task: &Task) -> anyhow::Resul
             all = false;
             continue;
         };
-        let Some(remote) = p.remote_url.clone().filter(|r| !r.is_empty()) else {
+        if p.remote_url.as_deref().unwrap_or("").is_empty() {
             all = false;
             continue;
-        };
+        }
         let Some(branch) = d.branch.clone() else {
             all = false;
             continue;
         };
-        let mirror = state.data_dir.join("mirrors").join(&p.id);
-        let lock = gitflow::project_lock(state, &p.id).await;
-        let _guard = lock.lock().await;
-        crate::git::ensure_clone(&remote, &mirror).await?;
-        if crate::git::is_merged(&mirror, &branch, &p.default_branch)
-            .await
-            .unwrap_or(false)
-        {
-            let head = crate::git::git(&mirror, &["rev-parse", &branch]).await.ok();
+        let Some(node_id) = gitflow::pick_merge_node(state, task, Some(&d.node_key)).await else {
+            all = false;
+            continue;
+        };
+        let result = state
+            .nodes
+            .check_merge(
+                &node_id,
+                crate::runner::MergeCheckSpec {
+                    project: crate::runner::ProjectSpec {
+                        project_id: p.id,
+                        kind: p.kind,
+                        remote_url: p.remote_url,
+                        local_path: p.local_path,
+                        default_branch: p.default_branch.clone(),
+                    },
+                    branch: branch.clone(),
+                    base_branch: p.default_branch,
+                },
+            )
+            .await;
+        let Some(result) = result else {
+            all = false;
+            continue;
+        };
+        let Ok((merged, head)) = result else {
+            all = false;
+            continue;
+        };
+        if merged {
             sqlx::query("UPDATE deliveries SET pr_state = 'merged', merge_commit = ? WHERE id = ?")
                 .bind(&head)
                 .bind(&d.id)

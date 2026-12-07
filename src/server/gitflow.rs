@@ -6,135 +6,16 @@ use crate::server::api::{projects, workspaces};
 use crate::server::domain::{self, MoveOpts};
 use crate::server::error::ApiResult;
 use crate::server::events;
-use crate::server::models::{Project, Run, Task};
+use crate::server::models::{Run, Task};
 use crate::server::workflow;
 use futures_util::StreamExt;
 use serde_json::json;
-use std::path::PathBuf;
-use std::sync::Arc;
-use tokio::sync::Mutex;
-
-/// 为节点准备工作区；use_worktree 为 false 时直接切换项目目录中的任务分支。
-pub async fn prepare_workspace(
-    state: &SharedState,
-    project: Option<&Project>,
-    workdir: &std::path::Path,
-    branch: &str,
-    base: Option<&str>,
-    use_worktree: bool,
-    task_id: &str,
-) -> ApiResult<PathBuf> {
-    let base_branch = base
-        .or_else(|| project.map(|p| p.default_branch.as_str()))
-        .unwrap_or("main");
-    if !use_worktree {
-        return match project {
-            Some(p) if p.kind == "git" => {
-                let repo = git::checkout_dir(&state.data_dir, &p.id);
-                git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
-                git::prepare_shared_checkout(&repo, branch, base_branch).await?;
-                Ok(repo)
-            }
-            Some(p) => {
-                let lp = std::path::PathBuf::from(p.local_path.clone().unwrap_or_default());
-                if git::is_repo(&lp).await {
-                    git::prepare_shared_checkout(&lp, branch, base_branch).await?;
-                }
-                Ok(lp)
-            }
-            None => {
-                let dir = state.data_dir.join("workspaces").join(task_id);
-                tokio::fs::create_dir_all(&dir).await?;
-                if !git::is_repo(&dir).await {
-                    git::init_repo(&dir).await?;
-                }
-                Ok(dir)
-            }
-        };
-    }
-    match project {
-        Some(p) if p.kind == "git" => {
-            let repo = git::checkout_dir(&state.data_dir, &p.id);
-            git::ensure_clone(p.remote_url.as_deref().unwrap_or(""), &repo).await?;
-            git::prepare_worktree(&repo, workdir, branch, base_branch).await?;
-        }
-        Some(p) => {
-            let lp = std::path::Path::new(p.local_path.as_deref().unwrap_or(""));
-            if git::is_repo(lp).await {
-                git::prepare_worktree(lp, workdir, branch, base_branch).await?;
-            } else if !workdir.exists() {
-                git::copy_dir_recursive(lp, workdir)?;
-                git::init_repo(workdir).await?;
-                git::commit_all(workdir, "fux: baseline").await.ok();
-            }
-        }
-        None => {
-            tokio::fs::create_dir_all(workdir).await?;
-            if !git::is_repo(workdir).await {
-                git::init_repo(workdir).await?;
-            }
-        }
-    }
-    Ok(workdir.to_path_buf())
-}
-
-/// 计算 Run 实际使用的目录，交付与手动推送必须与执行时保持一致。
-pub fn execution_workdir(
-    state: &SharedState,
-    task: &Task,
-    stage_key: Option<&str>,
-    project: Option<&Project>,
-) -> PathBuf {
-    if task.use_worktree != 0 {
-        return match stage_key {
-            Some(key) => git::stage_worktree_dir(&state.data_dir, &task.id, key),
-            None => git::worktree_dir(&state.data_dir, &task.id),
-        };
-    }
-    match project {
-        Some(p) if p.kind == "git" => git::checkout_dir(&state.data_dir, &p.id),
-        Some(p) => PathBuf::from(p.local_path.clone().unwrap_or_default()),
-        None => state.data_dir.join("workspaces").join(&task.id),
-    }
-}
 
 pub struct Completion {
     pub pushed: bool,
     pub head: Option<String>,
     pub pr_url: Option<String>,
     pub pr_state: String,
-}
-
-pub(crate) async fn project_lock(state: &SharedState, project_id: &str) -> Arc<Mutex<()>> {
-    let mut locks = state.project_locks.lock().await;
-    locks
-        .entry(project_id.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
-}
-
-/// 本地完成：只提交变更；是否推送由审核阶段人工决定。
-pub async fn complete_local(
-    task: &Task,
-    _project: Option<&Project>,
-    workdir: &std::path::Path,
-    _branch: &str,
-) -> anyhow::Result<Completion> {
-    if !git::is_repo(workdir).await {
-        return Ok(Completion {
-            pushed: false,
-            head: None,
-            pr_url: None,
-            pr_state: "local".into(),
-        });
-    }
-    let head = git::commit_all(workdir, &format!("fux(task): {}", task.title)).await?;
-    Ok(Completion {
-        pushed: false,
-        head,
-        pr_url: None,
-        pr_state: "local".into(),
-    })
 }
 
 /// Run 结束后的统一处置（本地与远程共用）。
@@ -220,61 +101,12 @@ async fn finish_inner(
             workflow::finish_stage(state, &run, &outcome, head_from_remote, vec![]).await?;
             return Ok(());
         }
-        let mut local_workdir: Option<std::path::PathBuf> = None;
-        let head = match head_from_remote {
-            Some(h) => Some(h),
-            None => {
-                let project = match &run.project_id {
-                    Some(pid) => projects::load_project(state, pid).await.ok(),
-                    None => None,
-                };
-                let workdir =
-                    execution_workdir(state, &task, run.stage_key.as_deref(), project.as_ref());
-                local_workdir = Some(workdir.clone());
-                let branch = run.branch.clone().unwrap_or_default();
-                match complete_local(&task, project.as_ref(), &workdir, &branch).await {
-                    Ok(c) => match c.head {
-                        Some(h) => Some(h),
-                        // 无新提交时仍记录分支 HEAD，供下游节点引用产物
-                        None => git::git(&workdir, &["rev-parse", "HEAD"]).await.ok(),
-                    },
-                    Err(e) => {
-                        let stop_reason = "interrupted".to_string();
-                        sqlx::query("UPDATE runs SET status = 'failed', stop_reason = ?, turn_count = ?, acp_session_id = ?, ended_at = ? WHERE id = ?")
-                            .bind(&stop_reason).bind(outcome.turn_count as i64)
-                            .bind(&outcome.session_id).bind(crate::now()).bind(run_id)
-                            .execute(&state.db).await?;
-                        let out = RunOutcome {
-                            status: "failed".into(),
-                            stop_reason,
-                            turn_count: outcome.turn_count,
-                            session_id: outcome.session_id.clone(),
-                            error: Some(format!("交付失败: {e:#}")),
-                        };
-                        workflow::finish_stage(state, &run, &out, None, vec![]).await?;
-                        return Ok(());
-                    }
-                }
-            }
-        };
+        let head = head_from_remote;
         sqlx::query("UPDATE runs SET status = 'finished', stop_reason = ?, turn_count = ?, acp_session_id = ?, head_sha = ?, ended_at = ? WHERE id = ?")
             .bind(&outcome.stop_reason).bind(outcome.turn_count as i64)
             .bind(&outcome.session_id).bind(&head).bind(crate::now()).bind(run_id)
             .execute(&state.db).await?;
-        let files = match (&local_workdir, &head) {
-            (Some(wd), Some(h)) => git::git(wd, &["show", "--name-only", "--pretty=format:", h])
-                .await
-                .map(|s| {
-                    s.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty())
-                        .map(String::from)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => vec![],
-        };
-        workflow::finish_stage(state, &run, &outcome, head, files).await?;
+        workflow::finish_stage(state, &run, &outcome, head, vec![]).await?;
         return Ok(());
     }
 
@@ -296,65 +128,46 @@ async fn finish_inner(
 
     match outcome.status.as_str() {
         "finished" => {
-            // 完成交付：先提交到本地分支，推送由审核阶段决定
-            let completion = match remote {
-                Some((pushed, head)) => Completion {
-                    pushed,
-                    head,
-                    pr_url: if pushed {
-                        project
-                            .as_ref()
-                            .and_then(|p| p.remote_url.as_deref())
-                            .and_then(|r| {
-                                git::pr_create_url(
-                                    r,
-                                    task.branch.as_deref().unwrap_or(""),
-                                    &project
-                                        .as_ref()
-                                        .map(|p| p.default_branch.clone())
-                                        .unwrap_or_else(|| "main".into()),
-                                )
-                            })
-                    } else {
-                        None
+            // 提交由 runtime 完成；控制面只接收 HEAD 并推进任务状态。
+            let Some((pushed, head)) = remote else {
+                domain::move_task(
+                    state,
+                    &task.id,
+                    "blocked",
+                    &actor,
+                    MoveOpts {
+                        reason: Some("runtime 未返回交付结果，任务已阻塞".into()),
+                        ..Default::default()
                     },
-                    pr_state: if pushed {
-                        "open".into()
-                    } else {
-                        "local".into()
-                    },
+                )
+                .await?;
+                return Ok(());
+            };
+            let completion = Completion {
+                pushed,
+                head,
+                pr_url: if pushed {
+                    project
+                        .as_ref()
+                        .and_then(|p| p.remote_url.as_deref())
+                        .and_then(|r| {
+                            git::pr_create_url(
+                                r,
+                                task.branch.as_deref().unwrap_or(""),
+                                &project
+                                    .as_ref()
+                                    .map(|p| p.default_branch.clone())
+                                    .unwrap_or_else(|| "main".into()),
+                            )
+                        })
+                } else {
+                    None
                 },
-                None => {
-                    let wt = execution_workdir(state, &task, None, project.as_ref());
-                    let branch = task.branch.clone().unwrap_or_else(|| {
-                        format!("fux/task-{}", &task.id[..8.min(task.id.len())])
-                    });
-                    match complete_local(&task, project.as_ref(), &wt, &branch).await {
-                        Ok(c) => c,
-                        Err(e) => {
-                            domain::move_task(
-                                state,
-                                &task.id,
-                                "blocked",
-                                &actor,
-                                MoveOpts {
-                                    reason: Some(format!("交付失败（git commit？）: {e:#}")),
-                                    ..Default::default()
-                                },
-                            )
-                            .await?;
-                            workspaces::notify(
-                                state,
-                                &task.workspace_id,
-                                "blocked",
-                                Some(&task.id),
-                                &format!("任务「{}」交付失败被阻塞", task.title),
-                            )
-                            .await;
-                            return Ok(());
-                        }
-                    }
-                }
+                pr_state: if pushed {
+                    "open".into()
+                } else {
+                    "local".into()
+                },
             };
             sqlx::query("UPDATE tasks SET pr_url = COALESCE(?, pr_url), pr_state = ?, merge_commit = NULL WHERE id = ?")
                 .bind(&completion.pr_url).bind(&completion.pr_state).bind(&task.id).execute(&state.db).await?;
@@ -480,6 +293,55 @@ pub async fn run_summary(state: &SharedState, run_id: &str) -> String {
     truncate_utf8(text, 2000)
 }
 
+pub(crate) async fn pick_merge_node(
+    state: &SharedState,
+    task: &Task,
+    stage_key: Option<&str>,
+) -> Option<String> {
+    let run_node: Option<String> = if let Some(stage_key) = stage_key {
+        sqlx::query_scalar(
+            "SELECT node_id FROM runs WHERE task_id = ? AND stage_key = ? AND status = 'finished' ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(&task.id)
+        .bind(stage_key)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+    } else {
+        sqlx::query_scalar(
+            "SELECT node_id FROM runs WHERE task_id = ? AND status = 'finished' ORDER BY started_at DESC LIMIT 1",
+        )
+        .bind(&task.id)
+        .fetch_optional(&state.db)
+        .await
+        .ok()
+        .flatten()
+    };
+    if let Some(node_id) = run_node {
+        let online: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM nodes WHERE id = ? AND mode = 'runtime' AND approved = 1 AND conn_status = 'online')",
+        )
+        .bind(&node_id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(false);
+        if online {
+            return Some(node_id);
+        }
+    }
+    sqlx::query_scalar(
+        "SELECT id FROM nodes WHERE mode = 'runtime' AND approved = 1 AND conn_status = 'online' \
+         AND (id = 'local' OR user_id IN (SELECT user_id FROM workspace_members WHERE workspace_id = ?)) \
+         ORDER BY CASE WHEN id = 'local' THEN 0 ELSE 1 END, last_heartbeat DESC LIMIT 1",
+    )
+    .bind(&task.workspace_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten()
+}
+
 /// 单任务合并检测（API 手动触发）。
 pub async fn check_merge_now(state: &SharedState, task: &Task) -> anyhow::Result<bool> {
     if task.workflow_id.is_some() {
@@ -493,20 +355,36 @@ pub async fn check_merge_now(state: &SharedState, task: &Task) -> anyhow::Result
         None => return Ok(false),
     };
     let project = projects::load_project(state, &pid).await?;
-    let remote = match &project.remote_url {
-        Some(r) if !r.is_empty() => r.clone(),
-        _ => return Ok(false),
-    };
+    if project.remote_url.as_deref().unwrap_or("").is_empty() {
+        return Ok(false);
+    }
     let branch = match &task.branch {
         Some(b) => b.clone(),
         None => return Ok(false),
     };
-    let mirror = state.data_dir.join("mirrors").join(&pid);
-    let lock = project_lock(state, &pid).await;
-    let _guard = lock.lock().await;
-    git::ensure_clone(&remote, &mirror).await?;
-    if git::is_merged(&mirror, &branch, &project.default_branch).await? {
-        let head = git::git(&mirror, &["rev-parse", &branch]).await.ok();
+    let node_id = pick_merge_node(state, task, None)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("没有在线 runtime 可检测合并"))?;
+    let (merged, head) = state
+        .nodes
+        .check_merge(
+            &node_id,
+            crate::runner::MergeCheckSpec {
+                project: crate::runner::ProjectSpec {
+                    project_id: project.id,
+                    kind: project.kind,
+                    remote_url: project.remote_url,
+                    local_path: project.local_path,
+                    default_branch: project.default_branch.clone(),
+                },
+                branch: branch.clone(),
+                base_branch: project.default_branch,
+            },
+        )
+        .await
+        .ok_or_else(|| anyhow::anyhow!("合并检测节点已离线"))?
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if merged {
         sqlx::query("UPDATE tasks SET pr_state = 'merged', merge_commit = ? WHERE id = ?")
             .bind(&head)
             .bind(&task.id)
@@ -559,10 +437,8 @@ pub fn spawn_merge_checker(state: SharedState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::git;
     use crate::server::{AppState, NodeRegistry};
-    use std::collections::HashMap;
-    use tokio::sync::{Mutex, broadcast};
+    use tokio::sync::broadcast;
 
     #[test]
     fn summary_truncation_keeps_utf8_boundaries() {
@@ -571,85 +447,6 @@ mod tests {
         assert!(truncated.len() <= 2000);
         assert!(truncated.chars().all(|c| c == '汉'));
         assert_eq!(truncated.chars().count(), 666);
-    }
-
-    #[tokio::test]
-    async fn completion_does_not_push_until_review() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        git(&repo, &["init", "-b", "main"]).await.unwrap();
-        git(&repo, &["config", "user.email", "test@example.com"])
-            .await
-            .unwrap();
-        git(&repo, &["config", "user.name", "test"]).await.unwrap();
-        std::fs::write(repo.join("README.md"), "demo").unwrap();
-        git(&repo, &["add", "-A"]).await.unwrap();
-        git(&repo, &["commit", "-m", "init"]).await.unwrap();
-        let missing_remote = dir.path().join("missing-remote");
-        git(
-            &repo,
-            &["remote", "add", "origin", &missing_remote.to_string_lossy()],
-        )
-        .await
-        .unwrap();
-
-        let project = Project {
-            id: "p1".into(),
-            workspace_id: "w1".into(),
-            name: "远程项目".into(),
-            kind: "git".into(),
-            remote_url: Some(missing_remote.to_string_lossy().to_string()),
-            local_path: None,
-            default_branch: "main".into(),
-            created_at: String::new(),
-        };
-        let task = Task {
-            id: "t1".into(),
-            board_id: "b1".into(),
-            workspace_id: "w1".into(),
-            type_id: None,
-            project_id: Some(project.id.clone()),
-            title: "本地任务".into(),
-            content: String::new(),
-            status: "in_progress".into(),
-            blocked_from: None,
-            block_reason: None,
-            lane_id: None,
-            priority: 0,
-            tags: "[]".into(),
-            assignee_agent_id: None,
-            workflow_id: None,
-            workflow_inputs: "{}".into(),
-            workflow_snapshot: "{}".into(),
-            use_worktree: 1,
-            branch: None,
-            pr_url: None,
-            pr_state: None,
-            merge_commit: None,
-            retry_count: 0,
-            lease_run_id: None,
-            lease_expires_at: None,
-            version: 0,
-            created_by: None,
-            created_at: String::new(),
-            updated_at: String::new(),
-            workflow_name: None,
-            stage_total: None,
-            stage_done: None,
-            comment_count: None,
-            run_count: None,
-            last_run_status: None,
-        };
-
-        let completion = complete_local(&task, Some(&project), &repo, "fux/test")
-            .await
-            .unwrap();
-        assert!(
-            !completion.pushed,
-            "完成交付时不应自动推送，应等待审核阶段选择"
-        );
-        assert_eq!(completion.pr_state, "local");
     }
 
     #[tokio::test]
@@ -663,8 +460,6 @@ mod tests {
             data_dir: dir.path().to_path_buf(),
             broadcast,
             nodes: NodeRegistry::default(),
-            local_runs: Mutex::new(HashMap::new()),
-            project_locks: Mutex::new(HashMap::new()),
             assistant_pool: Default::default(),
             api_base: "http://127.0.0.1:0".into(),
         });
