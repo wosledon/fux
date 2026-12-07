@@ -466,20 +466,17 @@ export default function WorkspaceLayout() {
                     : {}),
                 }}
               >
-                <ListItemIcon sx={{ position: 'relative' }}>
-                  <SettingsOutlinedIcon />
-                  {configActive && (
-                    <Box
-                      sx={{
-                        position: 'absolute',
-                        top: -2,
-                        right: 2,
-                        width: 6,
-                        height: 6,
-                        bgcolor: '#FF6B35',
-                      }}
-                    />
-                  )}
+                <ListItemIcon
+                  sx={{
+                    width: 24,
+                    height: 24,
+                    minWidth: 0,
+                    m: 0,
+                    display: 'grid',
+                    placeItems: 'center',
+                  }}
+                >
+                  <SettingsOutlinedIcon sx={{ display: 'block' }} />
                 </ListItemIcon>
               </ListItemButton>
             </Tooltip>
