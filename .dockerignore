@@ -1,0 +1,12 @@
+.git
+.github
+target
+data
+dist
+demo.txt
+frontend/node_modules
+frontend/dist
+*.db
+*.db-*
+*.log
+.env
