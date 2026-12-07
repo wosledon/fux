@@ -35,11 +35,10 @@ import { MONO_FONT } from '../theme'
 
 type Pairing = { code: string; joinCommand: string }
 
-const RUNTIME_RELEASES_URL = 'https://github.com/wosledon/fux/releases/latest'
-const RUNTIME_INSTALL_WINDOWS =
-  'irm https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.ps1 | iex'
-const RUNTIME_INSTALL_UNIX =
-  'curl -fsSL https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.sh | bash'
+const RUNTIME_BASE_URL = `${window.location.origin}/runtime`
+const RUNTIME_MANIFEST_URL = `${RUNTIME_BASE_URL}/manifest.json`
+const RUNTIME_INSTALL_WINDOWS = `$script = irm ${RUNTIME_BASE_URL}/install-runtime.ps1; & ([scriptblock]::Create($script)) -BaseUrl ${RUNTIME_BASE_URL}`
+const RUNTIME_INSTALL_UNIX = `curl -fsSL ${RUNTIME_BASE_URL}/install-runtime.sh | bash -s -- --base-url ${RUNTIME_BASE_URL}`
 
 export default function NodesPage() {
   const { wsId, role } = useOutletContext<WsCtx>()
@@ -199,19 +198,19 @@ export default function NodesPage() {
               安装 fux-runtime
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              远程执行节点是独立二进制。可用一行命令安装最新发布版，也可从 GitHub Releases
-              手动下载；安装脚本会校验 SHA256。
+              远程执行节点是独立二进制。可用一行命令从当前站点安装，也可查看下载清单；
+              安装脚本会校验 SHA256。
             </Typography>
           </Box>
           <Button
             component="a"
-            href={RUNTIME_RELEASES_URL}
+            href={RUNTIME_MANIFEST_URL}
             target="_blank"
             rel="noreferrer"
             variant="outlined"
             startIcon={<DownloadIcon />}
           >
-            下载发行版
+            查看下载清单
           </Button>
         </Box>
         <Box

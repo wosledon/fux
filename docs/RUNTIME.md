@@ -52,6 +52,25 @@ fux-runtime --version
 
 Windows 使用 `fux-runtime.exe --version`。
 
+## 从前端静态目录安装
+
+`cd frontend && npm run build` 会额外编译 release runtime，并把二进制、安装脚本、说明和校验文件写入 `frontend/dist/runtime/`。将整个 `frontend/dist` 部署为静态站点后，可直接安装：
+
+```bash
+curl -fsSL https://<站点>/runtime/install-runtime.sh | bash -s -- --base-url https://<站点>/runtime
+```
+
+```powershell
+$script = irm https://<站点>/runtime/install-runtime.ps1
+& ([scriptblock]::Create($script)) -BaseUrl https://<站点>/runtime
+```
+
+安装脚本会下载对应平台的 runtime，并按 `SHA256SUMS` 校验后安装。默认携带构建主机所在平台；跨平台构建可通过 `FUX_RUNTIME_TARGET` 指定，例如：
+
+```bash
+FUX_RUNTIME_TARGET=linux-aarch64 npm run build
+```
+
 ## 配对并加入控制面
 
 在目标机器执行：

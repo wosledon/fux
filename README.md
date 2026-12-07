@@ -93,6 +93,9 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 2. 在另一台机器安装独立 runtime：
    - Windows：`irm https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.ps1 | iex`
    - macOS / Linux：`curl -fsSL https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.sh | bash`
+   - 使用前端静态站点时，从部署后的 `/runtime/` 目录安装：
+     - Windows：`$script = irm https://<站点>/runtime/install-runtime.ps1; & ([scriptblock]::Create($script)) -BaseUrl https://<站点>/runtime`
+     - macOS / Linux：`curl -fsSL https://<站点>/runtime/install-runtime.sh | bash -s -- --base-url https://<站点>/runtime`
    - 也可从 [Releases](https://github.com/wosledon/fux/releases/latest) 手动下载对应平台的压缩包
 3. 执行 `fux-runtime join http://<控制面>:8080 --code <配对码>`；重启时使用 `fux-runtime run`
 4. 节点页批准 → 上线；调度按「项目本地性 → CLI 能力 → 负载」亲和分发
@@ -108,7 +111,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test    # 54/54：状态机/RBAC/工作流/实例快照/条件分支/并发收敛/任务模板/runtime 重连配置/Copilot 导入/Qwen CLI/mock 端到端/质量阀
 cd frontend; npm run lint
 cd frontend; npm run format:check
-cd frontend; npm run build   # tsc + vite
+cd frontend; npm run build   # tsc + vite + runtime 静态资源
 ```
 
 ## 关键机制

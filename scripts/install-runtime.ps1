@@ -2,6 +2,7 @@
 param(
   [string]$Version = "latest",
   [string]$Repository = "wosledon/fux",
+  [string]$BaseUrl = "",
   [string]$InstallDir = "",
   [switch]$NoPath,
   [switch]$DryRun
@@ -13,27 +14,39 @@ if ([string]::IsNullOrWhiteSpace($InstallDir)) {
 }
 
 $headers = @{ "User-Agent" = "fux-runtime-installer" }
-$api = "https://api.github.com/repos/$Repository/releases"
-if ($Version -eq "latest") {
-  $release = Invoke-RestMethod -Uri "$api/latest" -Headers $headers
+$archiveMode = $false
+if (-not [string]::IsNullOrWhiteSpace($BaseUrl)) {
+  $BaseUrl = $BaseUrl.TrimEnd('/')
+  $assetName = "windows-x86_64/fux-runtime.exe"
+  $assetUrl = "$BaseUrl/$assetName"
+  $checksumUrl = "$BaseUrl/SHA256SUMS"
 } else {
-  $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
-  $release = Invoke-RestMethod -Uri "$api/tags/$tag" -Headers $headers
-}
+  $archiveMode = $true
+  $api = "https://api.github.com/repos/$Repository/releases"
+  if ($Version -eq "latest") {
+    $release = Invoke-RestMethod -Uri "$api/latest" -Headers $headers
+  } else {
+    $tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+    $release = Invoke-RestMethod -Uri "$api/tags/$tag" -Headers $headers
+  }
 
-$asset = @($release.assets | Where-Object {
-  $_.name -match '^fux-runtime-.*-windows-x86_64\.zip$'
-} | Select-Object -First 1)
-if (-not $asset) {
-  throw "当前 Release 没有 Windows x86_64 的 fux-runtime 安装包。"
-}
-$checksumAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
-if (-not $checksumAsset) {
-  throw "当前 Release 缺少 SHA256SUMS，拒绝安装未校验的二进制。"
+  $asset = @($release.assets | Where-Object {
+    $_.name -match '^fux-runtime-.*-windows-x86_64\.zip$'
+  } | Select-Object -First 1)
+  if (-not $asset) {
+    throw "当前 Release 没有 Windows x86_64 的 fux-runtime 安装包。"
+  }
+  $checksumAsset = $release.assets | Where-Object { $_.name -eq "SHA256SUMS" } | Select-Object -First 1
+  if (-not $checksumAsset) {
+    throw "当前 Release 缺少 SHA256SUMS，拒绝安装未校验的二进制。"
+  }
+  $assetName = $asset.name
+  $assetUrl = $asset.browser_download_url
+  $checksumUrl = $checksumAsset.browser_download_url
 }
 
 if ($DryRun) {
-  Write-Host "下载地址：$($asset.browser_download_url)"
+  Write-Host "下载地址：$assetUrl"
   Write-Host "安装目录：$InstallDir"
   return
 }
@@ -41,25 +54,29 @@ if ($DryRun) {
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("fux-runtime-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 try {
-  $zipPath = Join-Path $tempRoot $asset.name
+  $downloadPath = if ($archiveMode) { Join-Path $tempRoot $assetName } else { Join-Path $tempRoot "fux-runtime.exe" }
   $checksumPath = Join-Path $tempRoot "SHA256SUMS"
-  Invoke-WebRequest -UseBasicParsing -Uri $asset.browser_download_url -Headers $headers -OutFile $zipPath
-  Invoke-WebRequest -UseBasicParsing -Uri $checksumAsset.browser_download_url -Headers $headers -OutFile $checksumPath
+  Invoke-WebRequest -UseBasicParsing -Uri $assetUrl -Headers $headers -OutFile $downloadPath
+  Invoke-WebRequest -UseBasicParsing -Uri $checksumUrl -Headers $headers -OutFile $checksumPath
 
-  $checksumLine = Select-String -LiteralPath $checksumPath -Pattern ([regex]::Escape($asset.name)) |
+  $checksumLine = Select-String -LiteralPath $checksumPath -Pattern ([regex]::Escape($assetName)) |
     Select-Object -First 1
   if (-not $checksumLine) {
-    throw "SHA256SUMS 中找不到 $($asset.name)。"
+    throw "SHA256SUMS 中找不到 $assetName。"
   }
   $expected = ($checksumLine.Line -split '\s+')[0].ToLowerInvariant()
-  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+  $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $downloadPath).Hash.ToLowerInvariant()
   if ($actual -ne $expected) {
     throw "SHA256 校验失败，安装已中止。"
   }
 
-  $extractDir = Join-Path $tempRoot "extracted"
-  Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir
-  $source = Join-Path $extractDir "fux-runtime.exe"
+  if ($archiveMode) {
+    $extractDir = Join-Path $tempRoot "extracted"
+    Expand-Archive -LiteralPath $downloadPath -DestinationPath $extractDir
+    $source = Join-Path $extractDir "fux-runtime.exe"
+  } else {
+    $source = $downloadPath
+  }
   if (-not (Test-Path -LiteralPath $source)) {
     throw "安装包中缺少 fux-runtime.exe。"
   }

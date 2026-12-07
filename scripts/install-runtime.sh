@@ -3,6 +3,7 @@ set -euo pipefail
 
 repository="${FUX_RUNTIME_REPOSITORY:-wosledon/fux}"
 version="latest"
+base_url="${FUX_RUNTIME_BASE_URL:-}"
 install_dir="${FUX_RUNTIME_INSTALL_DIR:-$HOME/.local/bin}"
 dry_run=0
 
@@ -12,6 +13,7 @@ usage() {
 
 选项：
   --version <版本>    安装指定版本，例如 0.1.0 或 v0.1.0（默认 latest）
+  --base-url <地址>   从静态站点下载 runtime，例如 https://fux.example.com/runtime
   --install-dir <目录> 安装目录（默认 ~/.local/bin）
   --dry-run           只显示下载地址和安装目录
   -h, --help          显示帮助
@@ -22,6 +24,10 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --version)
       version="${2:?缺少版本号}"
+      shift 2
+      ;;
+    --base-url)
+      base_url="${2:?缺少静态基址}"
       shift 2
       ;;
     --install-dir)
@@ -61,22 +67,30 @@ case "$(uname -m)" in
     ;;
 esac
 
-api="https://api.github.com/repos/$repository/releases"
-if [[ "$version" == "latest" ]]; then
-  release_json="$(curl -fsSL -H 'User-Agent: fux-runtime-installer' "$api/latest")"
+if [[ -n "$base_url" ]]; then
+  base_url="${base_url%/}"
+  asset_name="${os}-${arch}/fux-runtime"
+  asset_url="$base_url/$asset_name"
+  checksum_url="$base_url/SHA256SUMS"
 else
-  tag="$version"
-  [[ "$tag" == v* ]] || tag="v$tag"
-  release_json="$(curl -fsSL -H 'User-Agent: fux-runtime-installer' "$api/tags/$tag")"
-fi
+  api="https://api.github.com/repos/$repository/releases"
+  if [[ "$version" == "latest" ]]; then
+    release_json="$(curl -fsSL -H 'User-Agent: fux-runtime-installer' "$api/latest")"
+  else
+    tag="$version"
+    [[ "$tag" == v* ]] || tag="v$tag"
+    release_json="$(curl -fsSL -H 'User-Agent: fux-runtime-installer' "$api/tags/$tag")"
+  fi
 
-tag="$(printf '%s' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | cut -d '"' -f4)"
-asset_url="$(printf '%s' "$release_json" | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"' | cut -d '"' -f4 | grep -E "/fux-runtime-.*-${os}-${arch}\.tar\.gz$" | head -n1 || true)"
-if [[ -z "$asset_url" ]]; then
-  echo "当前 Release 没有 ${os}-${arch} 的 fux-runtime 安装包。" >&2
-  exit 1
+  tag="$(printf '%s' "$release_json" | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 | cut -d '"' -f4)"
+  asset_url="$(printf '%s' "$release_json" | grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"' | cut -d '"' -f4 | grep -E "/fux-runtime-.*-${os}-${arch}\.tar\.gz$" | head -n1 || true)"
+  if [[ -z "$asset_url" ]]; then
+    echo "当前 Release 没有 ${os}-${arch} 的 fux-runtime 安装包。" >&2
+    exit 1
+  fi
+  asset_name="$(basename "$asset_url")"
+  checksum_url="https://github.com/$repository/releases/download/$tag/SHA256SUMS"
 fi
-checksum_url="https://github.com/$repository/releases/download/$tag/SHA256SUMS"
 
 if [[ "$dry_run" == "1" ]]; then
   echo "下载地址：$asset_url"
@@ -86,28 +100,35 @@ fi
 
 temp_dir="$(mktemp -d)"
 trap 'rm -r "$temp_dir"' EXIT
-archive="$temp_dir/$(basename "$asset_url")"
 checksums="$temp_dir/SHA256SUMS"
-curl -fsSL -H 'User-Agent: fux-runtime-installer' "$asset_url" -o "$archive"
+source_bin="$temp_dir/fux-runtime"
+if [[ -n "$base_url" ]]; then
+  curl -fsSL -H 'User-Agent: fux-runtime-installer' "$asset_url" -o "$source_bin"
+  verify_path="$source_bin"
+else
+  archive="$temp_dir/$asset_name"
+  curl -fsSL -H 'User-Agent: fux-runtime-installer' "$asset_url" -o "$archive"
+  verify_path="$archive"
+  tar -xzf "$archive" -C "$temp_dir"
+fi
 curl -fsSL -H 'User-Agent: fux-runtime-installer' "$checksum_url" -o "$checksums"
 
-expected="$(awk -v name="$(basename "$asset_url")" '$2 == name { print $1 }' "$checksums")"
+expected="$(awk -v name="$asset_name" '$2 == name { print $1 }' "$checksums")"
 if [[ -z "$expected" ]]; then
-  echo "SHA256SUMS 中找不到 $(basename "$asset_url")。" >&2
+  echo "SHA256SUMS 中找不到 $asset_name。" >&2
   exit 1
 fi
 if command -v sha256sum >/dev/null 2>&1; then
-  actual="$(sha256sum "$archive" | awk '{ print $1 }')"
+  actual="$(sha256sum "$verify_path" | awk '{ print $1 }')"
 else
-  actual="$(shasum -a 256 "$archive" | awk '{ print $1 }')"
+  actual="$(shasum -a 256 "$verify_path" | awk '{ print $1 }')"
 fi
 if [[ "$actual" != "$expected" ]]; then
   echo "SHA256 校验失败，安装已中止。" >&2
   exit 1
 fi
 
-tar -xzf "$archive" -C "$temp_dir"
-source_bin="$temp_dir/fux-runtime"
+chmod +x "$source_bin"
 "$source_bin" --version
 mkdir -p "$install_dir"
 install -m 755 "$source_bin" "$install_dir/fux-runtime"
