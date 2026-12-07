@@ -6,7 +6,7 @@
 
 - 已安装 `git`，并能访问需要执行的项目仓库。
 - 已安装并登录至少一个 ACP CLI（Codex、OpenCode、Pi、Copilot CLI 或 Qwen Code）。
-- 控制面节点页已生成一次性配对码。
+- 已有一个可登录的 Fux 用户账号（浏览器授权推荐）。
 
 ## 一行安装
 
@@ -52,20 +52,20 @@ fux-runtime --version
 
 Windows 使用 `fux-runtime.exe --version`。
 
-## 从前端静态目录安装
+## 从控制面静态目录一键安装
 
-`cd frontend && npm run build` 会额外编译 release runtime，并把二进制、安装脚本、说明和校验文件写入 `frontend/dist/runtime/`。将整个 `frontend/dist` 部署为静态站点后，可直接安装：
+`cd frontend && npm run build` 会额外编译 release runtime，并把二进制、安装脚本、说明和校验文件写入 `frontend/dist/runtime/`。后端启动时会直接托管 `frontend/dist`，因此前端、API 和 runtime 资源共用同一个端口：
 
 ```bash
-curl -fsSL https://<站点>/runtime/install-runtime.sh | bash -s -- --base-url https://<站点>/runtime
+curl -fsSL http://<控制面>:8080/runtime/install-runtime.sh | bash -s -- --base-url http://<控制面>:8080/runtime --join
 ```
 
 ```powershell
-$script = irm https://<站点>/runtime/install-runtime.ps1
-& ([scriptblock]::Create($script)) -BaseUrl https://<站点>/runtime
+$script = irm http://<控制面>:8080/runtime/install-runtime.ps1
+& ([scriptblock]::Create($script)) -BaseUrl http://<控制面>:8080/runtime -Join
 ```
 
-安装脚本会下载对应平台的 runtime，并按 `SHA256SUMS` 校验后安装。默认携带构建主机所在平台；跨平台构建可通过 `FUX_RUNTIME_TARGET` 指定，例如：
+安装脚本会下载对应平台的 runtime，并按 `SHA256SUMS` 校验后安装，然后自动打开浏览器授权页。登录并确认后即可完成注册。默认携带构建主机所在平台；跨平台构建可通过 `FUX_RUNTIME_TARGET` 指定，例如：
 
 ```bash
 FUX_RUNTIME_TARGET=linux-aarch64 npm run build
@@ -73,13 +73,21 @@ FUX_RUNTIME_TARGET=linux-aarch64 npm run build
 
 ## 配对并加入控制面
 
-在目标机器执行：
+推荐使用浏览器授权，无需手动复制配对码：
+
+```bash
+fux-runtime join --base-url http://<控制面Web地址> --name <节点名称>
+```
+
+runtime 会自动打开授权页。登录 Fux 并点击「授权此节点」后，runtime 会通过本地回调取得一次性配对码并自动完成配对，随后节点自动上线，无需二次批准。节点归属于授权时的 Fux 用户，仅本人可查看和删除；工作区管理员可查看全部节点。`--base-url` 应填写控制面 Web 地址，前端由后端同端口托管。
+
+也可继续使用手动配对码：
 
 ```bash
 fux-runtime join http://<控制面地址>:8080 --code <一次性配对码> --name <节点名称>
 ```
 
-首次配对会把节点令牌保存到数据目录下的 `runtime.json`，然后建立连接。返回 Fux 节点页点击「批准调度」后，节点即可接收任务。
+首次配对会把节点令牌保存到数据目录下的 `runtime.json`，然后建立连接。配对成功后节点自动上线，无需额外批准即可接收任务。`join` 和 `run` 默认在后台运行，命令会直接返回；需要前台调试时加 `--foreground`。
 
 默认数据目录是当前目录下的 `fux-data`。生产或服务化运行建议指定固定目录：
 
@@ -87,7 +95,20 @@ fux-runtime join http://<控制面地址>:8080 --code <一次性配对码> --nam
 fux-runtime join http://fux.example.com:8080 --code <配对码> --data-dir /var/lib/fux-runtime
 ```
 
-`runtime.json` 包含节点通道令牌，请勿提交到仓库或分享给他人。
+`runtime.json` 包含节点通道令牌，请勿提交到仓库或分享给他人。后台进程 PID 保存在 `runtime.pid`，运行日志写入 `runtime.log`。
+
+## 常用命令
+
+```bash
+fux-runtime status                 # 查看节点、控制面、进程状态和日志路径
+fux-runtime logs --lines 100        # 查看最后 100 行日志
+fux-runtime stop                   # 停止后台进程
+fux-runtime restart                # 重启后台进程
+fux-runtime run --foreground       # 前台调试运行
+fux-runtime --verbose run --foreground  # 前台详细日志
+```
+
+默认只输出警告和错误日志；加 `--verbose` 可查看连接、重连等信息。
 
 ## 重启与升级
 
@@ -114,7 +135,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=fux
-ExecStart=/usr/local/bin/fux-runtime run --data-dir /var/lib/fux-runtime
+ExecStart=/usr/local/bin/fux-runtime run --data-dir /var/lib/fux-runtime --foreground
 Restart=always
 RestartSec=5
 
@@ -134,7 +155,7 @@ sudo journalctl -u fux-runtime -f
 
 使用「任务计划程序」创建任务：
 
-- 操作：`fux-runtime.exe run --data-dir "%LOCALAPPDATA%\fux-runtime"`
+- 操作：`fux-runtime.exe run --data-dir "%LOCALAPPDATA%\fux-runtime" --foreground`
 - 触发器：用户登录时，或根据需要选择系统启动时
 - 失败重启：每隔 1 分钟重试，最多 3 次
 
@@ -143,6 +164,6 @@ sudo journalctl -u fux-runtime -f
 ## 常见问题
 
 - **配对码已使用**：配对码只能使用一次；重新加入请在控制面生成新配对码。
-- **节点一直等待批准**：配对成功后仍需管理员在节点页批准。
+- **配对后看不到任务**：确认节点显示在线，且所需 CLI 已安装并在目标机器登录；配对成功后会自动上线。
 - **连接失败**：确认控制面地址、出站 WebSocket 代理和防火墙规则；runtime 会自动重连。
 - **CLI 未探测到**：在目标机器确认 CLI 已在 PATH 中，或使用 Fux 支持的 Windows 安装路径回退。

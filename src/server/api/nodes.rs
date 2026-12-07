@@ -33,31 +33,37 @@ struct NodeErrorView {
 struct NodeView {
     #[serde(flatten)]
     node: Node,
+    owner_name: Option<String>,
+    owner_username: Option<String>,
     running_runs: Vec<NodeRunView>,
     recent_error: Option<NodeErrorView>,
     cli_auth_required: bool,
     cli_auth_message: Option<String>,
 }
 
-/// 实例级管理员：至少在一个工作区担任 admin/owner。
-async fn require_instance_admin(state: &SharedState, user_id: &str) -> ApiResult<()> {
-    let n: i64 = sqlx::query_scalar(
+async fn is_instance_admin(state: &SharedState, user_id: &str) -> ApiResult<bool> {
+    let count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM workspace_members WHERE user_id = ? AND role IN ('owner','admin')",
     )
     .bind(user_id)
     .fetch_one(&state.db)
     .await?;
-    if n == 0 {
-        return Err(ApiError::forbidden("需要实例管理员权限"));
-    }
-    Ok(())
+    Ok(count > 0)
 }
 
 async fn list(state: SharedState, user: AuthUser) -> ApiResult<HttpResponse> {
-    require_instance_admin(&state, &user.id).await?;
-    let rows = sqlx::query_as::<_, Node>("SELECT * FROM nodes ORDER BY created_at")
+    let rows = if is_instance_admin(&state, &user.id).await? {
+        sqlx::query_as::<_, Node>("SELECT * FROM nodes ORDER BY created_at")
+            .fetch_all(&state.db)
+            .await?
+    } else {
+        sqlx::query_as::<_, Node>(
+            "SELECT * FROM nodes WHERE id = 'local' OR user_id = ? ORDER BY created_at",
+        )
+        .bind(&user.id)
         .fetch_all(&state.db)
-        .await?;
+        .await?
+    };
     let mut views = Vec::with_capacity(rows.len());
     for node in rows {
         views.push(node_view(&state, node).await?);
@@ -67,6 +73,11 @@ async fn list(state: SharedState, user: AuthUser) -> ApiResult<HttpResponse> {
 
 /// 聚合节点当前 Run、最近失败与尚未恢复的 CLI 认证错误。
 async fn node_view(state: &SharedState, node: Node) -> ApiResult<NodeView> {
+    let owner: Option<(String, String)> =
+        sqlx::query_as("SELECT display_name, username FROM users WHERE id = ?")
+            .bind(&node.user_id)
+            .fetch_optional(&state.db)
+            .await?;
     let running_runs = sqlx::query_as::<_, NodeRunView>(
         "SELECT r.id AS run_id, r.task_id, t.title AS task_title, r.stage_key, r.started_at FROM runs r JOIN tasks t ON t.id = r.task_id WHERE r.node_id = ? AND r.status = 'running' ORDER BY r.started_at DESC",
     )
@@ -108,6 +119,8 @@ async fn node_view(state: &SharedState, node: Node) -> ApiResult<NodeView> {
     };
     Ok(NodeView {
         node,
+        owner_name: owner.as_ref().map(|(name, _)| name.clone()),
+        owner_username: owner.as_ref().map(|(_, username)| username.clone()),
         running_runs,
         recent_error,
         cli_auth_required,
@@ -126,7 +139,6 @@ async fn pairing_code(
     user: AuthUser,
     body: web::Json<PairCodeReq>,
 ) -> ApiResult<HttpResponse> {
-    require_instance_admin(&state, &user.id).await?;
     let code = hex::encode(rand::random::<[u8; 6]>());
     let expires = body.expires_hours.map(|h| {
         (chrono::Utc::now() + chrono::Duration::hours(h))
@@ -155,8 +167,8 @@ pub struct PairReq {
 }
 
 async fn pair(state: SharedState, body: web::Json<PairReq>) -> ApiResult<HttpResponse> {
-    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(
-        "SELECT code, expires_at, used_by_node FROM pairing_tokens WHERE code = ?",
+    let row = sqlx::query_as::<_, (String, Option<String>, Option<String>, String)>(
+        "SELECT code, expires_at, used_by_node, created_by FROM pairing_tokens WHERE code = ?",
     )
     .bind(&body.code)
     .fetch_optional(&state.db)
@@ -172,8 +184,8 @@ async fn pair(state: SharedState, body: web::Json<PairReq>) -> ApiResult<HttpRes
     }
     let node_id = crate::new_id();
     let token = hex::encode(rand::random::<[u8; 24]>());
-    sqlx::query("INSERT INTO nodes (id, name, mode, token, approved, conn_status, capabilities) VALUES (?,?, 'runtime', ?, 0, 'offline', ?)")
-        .bind(&node_id).bind(&body.name).bind(&token).bind(body.capabilities.to_string())
+    sqlx::query("INSERT INTO nodes (id, name, mode, user_id, token, approved, approved_by, conn_status, capabilities) VALUES (?,?, 'runtime', ?, ?, 1, ?, 'offline', ?)")
+        .bind(&node_id).bind(&body.name).bind(&row.3).bind(&token).bind(&row.3).bind(body.capabilities.to_string())
         .execute(&state.db).await?;
     sqlx::query("UPDATE pairing_tokens SET used_by_node = ? WHERE code = ?")
         .bind(&node_id)
@@ -183,13 +195,26 @@ async fn pair(state: SharedState, body: web::Json<PairReq>) -> ApiResult<HttpRes
     Ok(HttpResponse::Ok().json(json!({ "nodeId": node_id, "token": token })))
 }
 
+async fn require_node_owner(state: &SharedState, user_id: &str, node_id: &str) -> ApiResult<()> {
+    let owner: Option<Option<String>> =
+        sqlx::query_scalar("SELECT user_id FROM nodes WHERE id = ?")
+            .bind(node_id)
+            .fetch_optional(&state.db)
+            .await?;
+    match owner {
+        None => Err(ApiError::not_found("节点不存在")),
+        Some(Some(owner)) if owner == user_id => Ok(()),
+        Some(_) => Err(ApiError::forbidden("只能管理自己绑定的节点")),
+    }
+}
+
 async fn approve(
     state: SharedState,
     user: AuthUser,
     path: web::Path<String>,
 ) -> ApiResult<HttpResponse> {
-    require_instance_admin(&state, &user.id).await?;
     let id = path.into_inner();
+    require_node_owner(&state, &user.id, &id).await?;
     let result = sqlx::query("UPDATE nodes SET approved = 1, approved_by = ? WHERE id = ?")
         .bind(&user.id)
         .bind(&id)
@@ -210,11 +235,11 @@ async fn delete(
     user: AuthUser,
     path: web::Path<String>,
 ) -> ApiResult<HttpResponse> {
-    require_instance_admin(&state, &user.id).await?;
     let id = path.into_inner();
     if id == "local" {
         return Err(ApiError::forbidden("本地节点不可删除"));
     }
+    require_node_owner(&state, &user.id, &id).await?;
     let _ = state
         .nodes
         .send(&id, crate::proto::ServerMsg::Approval { approved: false })

@@ -3,7 +3,10 @@ param(
   [string]$Version = "latest",
   [string]$Repository = "wosledon/fux",
   [string]$BaseUrl = "",
+  [string]$ControlUrl = "",
+  [string]$NodeName = "fux-node",
   [string]$InstallDir = "",
+  [switch]$Join,
   [switch]$NoPath,
   [switch]$DryRun
 )
@@ -99,7 +102,18 @@ try {
   }
 
   Write-Host "安装完成：$destination"
-  Write-Host "下一步：fux-runtime join http://<控制面>:8080 --code <配对码>"
+  if ($Join) {
+    if ([string]::IsNullOrWhiteSpace($ControlUrl)) {
+      $ControlUrl = $BaseUrl -replace '/runtime/?$', ''
+    }
+    if ([string]::IsNullOrWhiteSpace($ControlUrl)) {
+      throw "自动授权需要 -BaseUrl 或 -ControlUrl。"
+    }
+    Write-Host "正在打开浏览器授权页…"
+    & $destination join --base-url $ControlUrl --name $NodeName
+    return
+  }
+  Write-Host "下一步：fux-runtime join --base-url http://<控制面Web地址>（配对后默认后台运行）"
 } finally {
   if (Test-Path -LiteralPath $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force

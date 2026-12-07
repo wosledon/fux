@@ -216,6 +216,7 @@ export interface Agent {
   maxConcurrent: number
   paused: number
   matchTags: string
+  preferredNodeId?: string | null
   skillIds?: string[]
   mcpServers?: { id: string; toolWhitelist: string[] }[]
 }
@@ -344,6 +345,9 @@ export interface NodeInfo {
   id: string
   name: string
   mode: string
+  userId?: string | null
+  ownerName?: string | null
+  ownerUsername?: string | null
   approved: number
   connStatus: string
   capabilities: string

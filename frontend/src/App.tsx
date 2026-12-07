@@ -21,6 +21,7 @@ const NodesPage = lazy(() => import('./pages/NodesPage'))
 const AssistantPage = lazy(() => import('./pages/AssistantPage'))
 const InboxPage = lazy(() => import('./pages/InboxPage'))
 const TaskPage = lazy(() => import('./pages/TaskPage'))
+const PairPage = lazy(() => import('./pages/PairPage'))
 
 function PageLoader() {
   return (
@@ -81,6 +82,14 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
+      <Route
+        path="/pair"
+        element={
+          <LazyPage>
+            <PairPage />
+          </LazyPage>
+        }
+      />
       <Route path="/invite/:code" element={<InviteAccept />} />
       <Route
         path="/"

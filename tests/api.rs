@@ -1660,6 +1660,13 @@ async fn nodes_pair_approve_overview_and_delete() {
     let app = app!(ctx);
     let owner = register(&app, "nodes1").await;
     let (_ws, board) = create_ws(&app, &owner).await;
+    let outsider = register(&app, "nodes-outsider").await;
+    let (_, me) = call(
+        &app,
+        auth(test::TestRequest::get().uri("/api/v1/me"), &owner),
+    )
+    .await;
+    let owner_id = me["id"].as_str().unwrap();
 
     let (s, pairing) = call(
         &app,
@@ -1684,6 +1691,41 @@ async fn nodes_pair_approve_overview_and_delete() {
     .await;
     assert_eq!(s, 200, "pair: {paired}");
     let node_id = paired["nodeId"].as_str().unwrap();
+
+    // 智能体可指定首选节点，并通过编辑清空为自动调度
+    let (s, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{_ws}/agents"))
+                .set_json(json!({
+                    "name": "节点智能体",
+                    "cliEntryId": "cli-mock",
+                    "preferredNodeId": node_id,
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "create agent: {agent}");
+    assert_eq!(agent["preferredNodeId"], node_id);
+    let agent_id = agent["id"].as_str().unwrap();
+    let (s, agent) = call(
+        &app,
+        auth(
+            test::TestRequest::patch()
+                .uri(&format!("/api/v1/agents/{agent_id}"))
+                .set_json(json!({
+                    "name": "节点智能体",
+                    "cliEntryId": "cli-mock",
+                    "preferredNodeId": "",
+                })),
+            &owner,
+        ),
+    )
+    .await;
+    assert_eq!(s, 200, "patch agent: {agent}");
+    assert!(agent["preferredNodeId"].is_null());
 
     let (s, task) = call(
         &app,
@@ -1722,11 +1764,76 @@ async fn nodes_pair_approve_overview_and_delete() {
         .iter()
         .find(|n| n["id"] == node_id)
         .unwrap();
-    assert_eq!(node["approved"], 0);
+    assert_eq!(node["approved"], 1, "配对后应自动上线");
+    assert_eq!(node["userId"], owner_id);
     assert_eq!(node["runningRuns"][0]["taskTitle"], "节点运行状态验证");
     assert_eq!(node["cliAuthRequired"], true);
     assert_eq!(node["cliAuthMessage"], "401 Unauthorized");
     assert!(node.get("token").is_none(), "节点令牌不可回传");
+
+    // 节点归属配对用户，其他用户不可见、不可批准、不可删除
+    let (s, listed) = call(
+        &app,
+        auth(test::TestRequest::get().uri("/api/v1/nodes"), &outsider),
+    )
+    .await;
+    assert_eq!(s, 200);
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|node| node["id"] != node_id)
+    );
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::post().uri(&format!("/api/v1/nodes/{node_id}/approve")),
+            &outsider,
+        ),
+    )
+    .await;
+    assert_eq!(s, 403);
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::delete().uri(&format!("/api/v1/nodes/{node_id}")),
+            &outsider,
+        ),
+    )
+    .await;
+    assert_eq!(s, 403);
+
+    // 非工作区成员不能把别人的节点设为首选节点
+    let (other_ws, _) = create_ws(&app, &outsider).await;
+    let (s, listed) = call(
+        &app,
+        auth(test::TestRequest::get().uri("/api/v1/nodes"), &outsider),
+    )
+    .await;
+    assert_eq!(s, 200);
+    let visible = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == node_id)
+        .expect("工作区管理员应看到所有节点");
+    assert_eq!(visible["ownerName"], "nodes1");
+    let (s, _) = call(
+        &app,
+        auth(
+            test::TestRequest::post()
+                .uri(&format!("/api/v1/workspaces/{other_ws}/agents"))
+                .set_json(json!({
+                    "name": "越权智能体",
+                    "cliEntryId": "cli-mock",
+                    "preferredNodeId": node_id,
+                })),
+            &outsider,
+        ),
+    )
+    .await;
+    assert_eq!(s, 400);
 
     sqlx::query("UPDATE runs SET status = 'failed', stop_reason = 'interrupted', ended_at = ? WHERE id = 'node-run'")
         .bind(fux::now())
@@ -1747,15 +1854,6 @@ async fn nodes_pair_approve_overview_and_delete() {
     assert_eq!(node["runningRuns"].as_array().unwrap().len(), 0);
     assert_eq!(node["recentError"]["stopReason"], "interrupted");
 
-    let (s, _) = call(
-        &app,
-        auth(
-            test::TestRequest::post().uri(&format!("/api/v1/nodes/{node_id}/approve")),
-            &owner,
-        ),
-    )
-    .await;
-    assert_eq!(s, 200);
     let (s, _) = call(
         &app,
         auth(

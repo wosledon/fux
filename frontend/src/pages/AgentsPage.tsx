@@ -37,6 +37,7 @@ import {
   type CliDetectResult,
   type Skill,
   type McpServer,
+  type NodeInfo,
 } from '../api'
 import type { WsCtx } from './WorkspaceLayout'
 import { DeleteButton, EmptyState, PageHeader } from '../ui'
@@ -78,6 +79,11 @@ export default function AgentsPage() {
   const { data: clis = [] } = useQuery({
     queryKey: ['clis', wsId],
     queryFn: () => get<CliEntry[]>(`/cli-entries?workspaceId=${wsId}`),
+  })
+  const { data: nodes = [] } = useQuery({
+    queryKey: ['nodes'],
+    queryFn: () => get<NodeInfo[]>('/nodes'),
+    enabled: isAdmin,
   })
   const { data: skills = [] } = useQuery({
     queryKey: ['skills', wsId],
@@ -254,6 +260,14 @@ export default function AgentsPage() {
                     value={POLICIES.find((p) => p.v === a.policy)?.label || a.policy}
                   />
                   <AgentSpec label="并发上限" value={String(a.maxConcurrent)} />
+                  <AgentSpec
+                    label="首选节点"
+                    value={
+                      a.preferredNodeId
+                        ? nodes.find((n) => n.id === a.preferredNodeId)?.name || '指定节点'
+                        : '自动调度'
+                    }
+                  />
                 </Box>
 
                 <Box
@@ -293,6 +307,7 @@ export default function AgentsPage() {
           agent={editing === 'new' ? null : editing}
           wsId={wsId}
           clis={clis}
+          nodes={nodes}
           availability={availability}
           skills={skills}
           mcps={mcps}
@@ -324,6 +339,7 @@ function AgentDialog({
   agent,
   wsId,
   clis,
+  nodes,
   availability,
   skills,
   mcps,
@@ -333,6 +349,7 @@ function AgentDialog({
   agent: Agent | null
   wsId: string
   clis: CliEntry[]
+  nodes: NodeInfo[]
   availability: Map<string, boolean>
   skills: Skill[]
   mcps: McpServer[]
@@ -351,6 +368,7 @@ function AgentDialog({
   const [systemPrompt, setSystemPrompt] = useState(agent?.systemPrompt || '')
   const [policy, setPolicy] = useState(agent?.policy || 'write_ask')
   const [maxConcurrent, setMaxConcurrent] = useState(agent?.maxConcurrent || 1)
+  const [preferredNodeId, setPreferredNodeId] = useState(agent?.preferredNodeId || '')
   const [matchTags, setMatchTags] = useState(parseJson<string[]>(agent?.matchTags, []).join(','))
   const [skillIds, setSkillIds] = useState<string[]>(agent?.skillIds || [])
   const [mcpIds, setMcpIds] = useState<string[]>((agent?.mcpServers || []).map((m) => m.id))
@@ -431,6 +449,7 @@ function AgentDialog({
         systemPrompt,
         policy,
         maxConcurrent,
+        preferredNodeId: preferredNodeId || '',
         matchTags: matchTags
           .split(',')
           .map((s) => s.trim())
@@ -482,6 +501,21 @@ function AgentDialog({
                 <MenuItem key={c.id} value={c.id}>
                   {c.name}（{c.command}
                   {availability.get(c.id) === false ? '，未安装' : ''}）
+                </MenuItem>
+              ))}
+            </TextField>
+            <TextField
+              select
+              label="首选节点"
+              value={preferredNodeId}
+              onChange={(e) => setPreferredNodeId(e.target.value)}
+              helperText="仅显示本地节点和本人节点；节点离线或缺少 CLI 时回退到自动调度"
+            >
+              <MenuItem value="">自动调度</MenuItem>
+              {nodes.map((node) => (
+                <MenuItem key={node.id} value={node.id}>
+                  {node.name}（{node.connStatus === 'online' ? '在线' : '离线'}
+                  {node.approved ? '' : '，未批准'}）
                 </MenuItem>
               ))}
             </TextField>

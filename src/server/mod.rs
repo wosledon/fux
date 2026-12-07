@@ -16,6 +16,8 @@ pub mod workflow;
 
 use crate::proto::ServerMsg;
 use crate::runner::PushSpec;
+use actix_files::{Files, NamedFile};
+use actix_web::dev::{ServiceRequest, ServiceResponse, fn_service};
 use events::EventEnvelope;
 use sqlx::SqlitePool;
 use std::collections::HashMap;
@@ -117,6 +119,20 @@ pub async fn run() -> anyhow::Result<()> {
         tracing::warn!("使用开发默认 JWT 密钥，生产部署请设置 FUX_JWT_SECRET");
     }
     let port = addr.rsplit(':').next().unwrap_or("8080").to_string();
+    let frontend_dir = std::env::var("FUX_FRONTEND_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join("frontend/dist")
+        });
+    let index_file = frontend_dir.join("index.html");
+    if !index_file.exists() {
+        tracing::warn!(
+            "前端静态文件不存在：{}；请先运行 cd frontend && npm run build",
+            index_file.display()
+        );
+    }
     let db = db::init(&data_dir).await?;
     let (broadcast, _) = broadcast::channel(2048);
     let state = actix_web::web::Data::new(AppState {
@@ -143,6 +159,22 @@ pub async fn run() -> anyhow::Result<()> {
             .app_data(actix_web::web::JsonConfig::default().limit(16 * 1024 * 1024))
             .wrap(actix_cors::Cors::permissive())
             .service(actix_web::web::scope("/api/v1").configure(api::routes))
+            .service(
+                Files::new("/", frontend_dir.clone())
+                    .index_file("index.html")
+                    .default_handler(fn_service({
+                        let index_file = index_file.clone();
+                        move |req: ServiceRequest| {
+                            let index_file = index_file.clone();
+                            async move {
+                                let (req, _) = req.into_parts();
+                                let file = NamedFile::open(index_file)?;
+                                let res = file.into_response(&req);
+                                Ok(ServiceResponse::new(req, res))
+                            }
+                        }
+                    })),
+            )
     })
     .bind(&addr)?
     .run()

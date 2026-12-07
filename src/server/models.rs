@@ -180,6 +180,7 @@ pub struct Agent {
     pub max_concurrent: i64,
     pub paused: i64,
     pub match_tags: String,
+    pub preferred_node_id: Option<String>,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]
@@ -267,6 +268,7 @@ pub struct Node {
     pub id: String,
     pub name: String,
     pub mode: String,
+    pub user_id: Option<String>,
     #[serde(skip_serializing)]
     pub token: String,
     pub approved: i64,

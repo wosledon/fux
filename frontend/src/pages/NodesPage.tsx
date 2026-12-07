@@ -21,7 +21,6 @@ import {
   Link,
 } from '@mui/material'
 import AddLinkIcon from '@mui/icons-material/AddLink'
-import CheckCircleIcon from '@mui/icons-material/CheckCircle'
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import RefreshIcon from '@mui/icons-material/Refresh'
 import ComputerIcon from '@mui/icons-material/Computer'
@@ -29,6 +28,7 @@ import DnsIcon from '@mui/icons-material/Dns'
 import DownloadIcon from '@mui/icons-material/Download'
 import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline'
 import { get, post, del, parseJson, type NodeInfo } from '../api'
+import { useAuth } from '../auth'
 import type { WsCtx } from './WorkspaceLayout'
 import { DeleteButton, EmptyState, PageHeader, useToast } from '../ui'
 import { MONO_FONT } from '../theme'
@@ -37,14 +37,14 @@ type Pairing = { code: string; joinCommand: string }
 
 const RUNTIME_BASE_URL = `${window.location.origin}/runtime`
 const RUNTIME_MANIFEST_URL = `${RUNTIME_BASE_URL}/manifest.json`
-const RUNTIME_INSTALL_WINDOWS = `$script = irm ${RUNTIME_BASE_URL}/install-runtime.ps1; & ([scriptblock]::Create($script)) -BaseUrl ${RUNTIME_BASE_URL}`
-const RUNTIME_INSTALL_UNIX = `curl -fsSL ${RUNTIME_BASE_URL}/install-runtime.sh | bash -s -- --base-url ${RUNTIME_BASE_URL}`
+const RUNTIME_INSTALL_WINDOWS = `$script = irm ${RUNTIME_BASE_URL}/install-runtime.ps1; & ([scriptblock]::Create($script)) -BaseUrl ${RUNTIME_BASE_URL} -Join`
+const RUNTIME_INSTALL_UNIX = `curl -fsSL ${RUNTIME_BASE_URL}/install-runtime.sh | bash -s -- --base-url ${RUNTIME_BASE_URL} --join`
 
 export default function NodesPage() {
-  const { wsId, role } = useOutletContext<WsCtx>()
+  const { wsId } = useOutletContext<WsCtx>()
+  const { user } = useAuth()
   const qc = useQueryClient()
   const toast = useToast()
-  const isAdmin = role === 'owner' || role === 'admin'
   const {
     data: nodes = [],
     isRefetching,
@@ -59,8 +59,6 @@ export default function NodesPage() {
   const [pair, setPair] = useState<Pairing | null>(null)
   const [pairLoading, setPairLoading] = useState(false)
   const [pairErr, setPairErr] = useState('')
-  const [err, setErr] = useState('')
-  const [actionBusy, setActionBusy] = useState('')
   const invalidate = () => qc.invalidateQueries({ queryKey: ['nodes'] })
 
   const genCode = async () => {
@@ -80,19 +78,6 @@ export default function NodesPage() {
     setPair(null)
     void genCode()
   }
-  const approve = async (id: string) => {
-    setErr('')
-    setActionBusy(id)
-    try {
-      await post(`/nodes/${id}/approve`)
-      invalidate()
-      toast('节点已批准，可以接收任务', 'success')
-    } catch (e: any) {
-      setErr(e.message || '批准失败')
-    } finally {
-      setActionBusy('')
-    }
-  }
   const copy = async (text: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text)
@@ -103,7 +88,7 @@ export default function NodesPage() {
   }
 
   const onlineCount = nodes.filter((n) => n.connStatus === 'online').length
-  const pendingCount = nodes.filter((n) => !n.approved).length
+  const offlineCount = nodes.filter((n) => n.connStatus !== 'online').length
   const runningCount = nodes.reduce((sum, n) => sum + (n.runningRuns?.length || 0), 0)
 
   return (
@@ -119,7 +104,7 @@ export default function NodesPage() {
     >
       <PageHeader
         title="执行节点"
-        desc="管理本地与远程 runtime 的连接、能力和任务调度状态。"
+        desc="管理自己绑定的远程 runtime 与本地节点；配对后自动上线，仅本人可删除。"
         actions={
           <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
             <Tooltip title="立即刷新节点状态">
@@ -134,11 +119,9 @@ export default function NodesPage() {
                 </Button>
               </span>
             </Tooltip>
-            {isAdmin && (
-              <Button variant="contained" startIcon={<AddLinkIcon />} onClick={openPair}>
-                添加节点
-              </Button>
-            )}
+            <Button variant="contained" startIcon={<AddLinkIcon />} onClick={openPair}>
+              添加节点
+            </Button>
           </Box>
         }
       />
@@ -156,9 +139,9 @@ export default function NodesPage() {
           { label: '当前在线', value: onlineCount, color: 'success.main' },
           { label: '运行中 Run', value: runningCount, color: 'primary.main' },
           {
-            label: '等待批准',
-            value: pendingCount,
-            color: pendingCount > 0 ? 'warning.main' : 'text.primary',
+            label: '离线节点',
+            value: offlineCount,
+            color: offlineCount > 0 ? 'warning.main' : 'text.primary',
           },
         ].map((item) => (
           <Paper
@@ -198,8 +181,8 @@ export default function NodesPage() {
               安装 fux-runtime
             </Typography>
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-              远程执行节点是独立二进制。可用一行命令从当前站点安装，也可查看下载清单；
-              安装脚本会校验 SHA256。
+              复制下方一条命令即可安装 runtime、校验 SHA256 并自动打开授权页；
+              登录确认后自动在后台运行，无需保持终端打开。
             </Typography>
           </Box>
           <Button
@@ -264,23 +247,15 @@ export default function NodesPage() {
           节点状态加载失败：{loadError.message}
         </Alert>
       )}
-      {err && (
-        <Alert severity="error" sx={{ mb: 2 }} onClose={() => setErr('')}>
-          {err}
-        </Alert>
-      )}
-
       {nodes.length === 0 ? (
         <Paper sx={{ border: '1px solid', borderColor: 'divider', borderRadius: 1 }}>
           <EmptyState
             title="还没有执行节点"
             desc="添加一个远程 runtime，或在启动控制面后使用本地节点。"
             action={
-              isAdmin && (
-                <Button variant="contained" startIcon={<AddLinkIcon />} onClick={openPair}>
-                  添加节点
-                </Button>
-              )
+              <Button variant="contained" startIcon={<AddLinkIcon />} onClick={openPair}>
+                添加节点
+              </Button>
             }
           />
         </Paper>
@@ -304,18 +279,12 @@ export default function NodesPage() {
               projectPaths?: string[]
             }>(n.capabilities, {})
             const online = n.connStatus === 'online'
-            const approved = !!n.approved
             const local = n.mode === 'local'
-            const statusText = !approved
-              ? '等待管理员批准'
-              : online
-                ? '已连接，可接收任务'
-                : '离线，暂不参与调度'
+            const ownerName = n.ownerName || n.ownerUsername
+            const mine = !!user && n.userId === user.id
+            const statusText = online ? '已连接，可接收任务' : '离线，暂不参与调度'
             return (
-              <Card
-                key={n.id}
-                sx={{ borderRadius: 1, borderColor: !approved ? 'warning.main' : 'divider' }}
-              >
+              <Card key={n.id} sx={{ borderRadius: 1, borderColor: 'divider' }}>
                 <CardContent sx={{ p: 2.5, '&:last-child': { pb: 2.5 } }}>
                   <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.25 }}>
                     <Box
@@ -345,7 +314,8 @@ export default function NodesPage() {
                         color="text.secondary"
                         sx={{ fontFamily: MONO_FONT }}
                       >
-                        #{n.id.slice(0, 8)} · {local ? '控制面本地' : 'fux-runtime'}
+                        #{n.id.slice(0, 8)} ·{' '}
+                        {local ? '控制面本地' : `Owner：${ownerName || '未知用户'}`}
                       </Typography>
                     </Box>
                     <Chip
@@ -371,18 +341,13 @@ export default function NodesPage() {
                         width: 7,
                         height: 7,
                         borderRadius: '50%',
-                        bgcolor: !approved
-                          ? 'warning.main'
-                          : online
-                            ? 'success.main'
-                            : 'text.disabled',
+                        bgcolor: online ? 'success.main' : 'text.disabled',
                         flexShrink: 0,
                       }}
                     />
                     <Typography variant="body2" fontWeight={650} sx={{ flexGrow: 1 }}>
                       {statusText}
                     </Typography>
-                    {!approved && <Chip size="small" color="warning" label="待批准" />}
                   </Box>
 
                   <Box
@@ -519,21 +484,7 @@ export default function NodesPage() {
                     <Typography variant="caption" color="text.secondary" sx={{ flexGrow: 1 }}>
                       加入于 {n.createdAt?.replace('T', ' ').slice(0, 10)}
                     </Typography>
-                    {isAdmin && !approved && (
-                      <Button
-                        size="small"
-                        variant="contained"
-                        color="success"
-                        startIcon={
-                          actionBusy === n.id ? <CircularProgress size={13} /> : <CheckCircleIcon />
-                        }
-                        disabled={actionBusy === n.id}
-                        onClick={() => void approve(n.id)}
-                      >
-                        批准调度
-                      </Button>
-                    )}
-                    {isAdmin && !local && (
+                    {mine && !local && (
                       <DeleteButton
                         title="删除节点"
                         content={`确定删除「${n.name}」？其通道会立即断开，运行中的任务将由租约机制回收。`}
@@ -565,6 +516,9 @@ export default function NodesPage() {
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5, mb: 1.5 }}>
               runtime 会建立出站连接并上报 OS、CLI 与负载，无需开放入站端口。
             </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
+              使用上方的一键安装命令即可自动打开授权页；登录并确认后，runtime 自动完成配对。
+            </Typography>
             {pairLoading && (
               <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 2 }}>
                 <CircularProgress size={18} />
@@ -588,7 +542,7 @@ export default function NodesPage() {
             {pair && (
               <>
                 <TextField
-                  label="一行命令"
+                  label="手动配对命令（兼容）"
                   value={pair.joinCommand}
                   fullWidth
                   multiline
@@ -628,9 +582,9 @@ export default function NodesPage() {
               </>
             )}
           </Box>
-          <Alert severity="warning">
-            配对码 24
-            小时内有效且只能使用一次。节点连接后仍处于待批准状态，返回本页点击「批准调度」后才会接收任务。
+          <Alert severity="info">
+            手动配对码 24
+            小时内有效且只能使用一次。浏览器授权或配对码配对成功后，节点会自动上线并接收任务。
           </Alert>
         </DialogContent>
         <DialogActions>

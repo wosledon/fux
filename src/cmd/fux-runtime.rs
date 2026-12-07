@@ -1,4 +1,5 @@
 //! fux-runtime — 节点执行器：安装即注册（一次性配对码 + 出站 WS，免复杂配置）。
+use actix_web::{App, HttpResponse, HttpServer, web};
 use clap::Parser;
 use futures_util::{SinkExt, StreamExt};
 use fux::git;
@@ -7,33 +8,81 @@ use fux::runner::{ProjectSpec, RunOutcome, RunSink, RunSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
+use std::net::TcpListener;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::time::{Duration, timeout};
 
 #[derive(Parser)]
 #[command(name = "fux-runtime", version, about = "Fux 节点执行器：安装即注册")]
 struct Cli {
+    /// 输出详细运行日志
+    #[arg(long, global = true)]
+    verbose: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(clap::Subcommand)]
 enum Cmd {
-    /// 配对并加入控制面，随后保持连接
+    /// 配对并加入控制面，默认后台运行
     Join {
         /// 控制面地址，如 http://192.168.1.10:8080
-        server: String,
-        /// 一次性配对码（控制面节点页生成）
+        server: Option<String>,
+        /// 控制面 Web 基址；配置后自动打开浏览器授权页
         #[arg(long)]
-        code: String,
+        base_url: Option<String>,
+        /// 一次性配对码；省略时使用浏览器授权
+        #[arg(long)]
+        code: Option<String>,
         #[arg(long, default_value = "fux-node")]
         name: String,
         #[arg(long, default_value = "fux-data")]
         data_dir: String,
+        /// 保持前台运行（默认后台运行）
+        #[arg(long)]
+        foreground: bool,
     },
-    /// 使用已保存的配对信息重新连接控制面
+    /// 使用已保存的配对信息重新连接控制面，默认后台运行
     Run {
+        /// 保存 runtime.json 的数据目录
+        #[arg(long, default_value = "fux-data")]
+        data_dir: String,
+        /// 保持前台运行（默认后台运行）
+        #[arg(long)]
+        foreground: bool,
+    },
+    /// 查看 runtime 进程状态
+    Status {
+        /// 保存 runtime.json 的数据目录
+        #[arg(long, default_value = "fux-data")]
+        data_dir: String,
+    },
+    /// 查看 runtime 日志
+    Logs {
+        /// 保存 runtime.json 的数据目录
+        #[arg(long, default_value = "fux-data")]
+        data_dir: String,
+        /// 显示最后 N 行
+        #[arg(long, default_value_t = 50)]
+        lines: usize,
+    },
+    /// 停止后台 runtime
+    Stop {
+        /// 保存 runtime.json 的数据目录
+        #[arg(long, default_value = "fux-data")]
+        data_dir: String,
+    },
+    /// 重启后台 runtime
+    Restart {
         /// 保存 runtime.json 的数据目录
         #[arg(long, default_value = "fux-data")]
         data_dir: String,
@@ -54,18 +103,30 @@ struct RuntimeConfig {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                if cli.verbose {
+                    "info".into()
+                } else {
+                    "warn".into()
+                }
+            }),
         )
         .init();
-    match Cli::parse().cmd {
+    match cli.cmd {
         Cmd::Join {
             server,
+            base_url,
             code,
             name,
             data_dir,
+            foreground,
         } => {
+            let server = server
+                .or(base_url)
+                .ok_or_else(|| anyhow::anyhow!("请提供控制面地址，或使用 --base-url 浏览器授权"))?;
             let server = server.trim_end_matches('/').to_string();
             let data_dir = PathBuf::from(data_dir);
             tokio::fs::create_dir_all(&data_dir).await?;
@@ -76,9 +137,13 @@ async fn main() -> anyhow::Result<()> {
                 project_paths: vec![],
                 load: 0,
             };
-            println!("探测到 CLI: {:?}", caps.clis);
+            tracing::info!("探测到 CLI: {:?}", caps.clis);
 
-            // 1. 配对（REST，一次性码）
+            // 1. 配对：优先使用一次性码，否则打开浏览器授权页
+            let code = match code {
+                Some(code) => code,
+                None => browser_authorize(&server, &name).await?,
+            };
             let resp = reqwest::Client::new()
                 .post(format!("{server}/api/v1/nodes/pair"))
                 .json(&json!({ "code": code, "name": name, "capabilities": caps }))
@@ -100,18 +165,341 @@ async fn main() -> anyhow::Result<()> {
                 name: name.clone(),
             };
             save_config(&data_dir, &config).await?;
-            println!("配对成功，节点 {node_id}，等待 admin 批准…");
-            connect_loop(&server, &token, &data_dir).await
+            println!("配对成功，节点 {node_id} 已自动上线。");
+            if foreground {
+                run_foreground(&data_dir).await
+            } else {
+                start_daemon(&data_dir, cli.verbose).await?;
+                println!("runtime 已在后台运行。可用 fux-runtime status 查看状态。");
+                Ok(())
+            }
         }
-        Cmd::Run { data_dir } => {
+        Cmd::Run {
+            data_dir,
+            foreground,
+        } => {
             let data_dir = PathBuf::from(data_dir);
-            let config = load_config(&data_dir).await?;
-            println!(
-                "已加载节点 {}（{}），正在连接控制面…",
-                config.node_id, config.name
-            );
-            connect_loop(&config.server, &config.token, &data_dir).await
+            if foreground {
+                run_foreground(&data_dir).await
+            } else {
+                start_daemon(&data_dir, cli.verbose).await?;
+                println!("runtime 已在后台运行。可用 fux-runtime status 查看状态。");
+                Ok(())
+            }
         }
+        Cmd::Status { data_dir } => {
+            print_status(&PathBuf::from(data_dir)).await;
+            Ok(())
+        }
+        Cmd::Logs { data_dir, lines } => {
+            print_logs(&PathBuf::from(data_dir), lines)?;
+            Ok(())
+        }
+        Cmd::Stop { data_dir } => {
+            stop_daemon(&PathBuf::from(data_dir))?;
+            Ok(())
+        }
+        Cmd::Restart { data_dir } => {
+            let data_dir = PathBuf::from(data_dir);
+            stop_daemon(&data_dir)?;
+            start_daemon(&data_dir, cli.verbose).await?;
+            println!("runtime 已重启。可用 fux-runtime status 查看状态。");
+            Ok(())
+        }
+    }
+}
+
+fn pid_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("runtime.pid")
+}
+
+fn log_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("runtime.log")
+}
+
+fn read_pid(data_dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(pid_path(data_dir))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+}
+
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|line| line.contains(&format!("\"{pid}\"")))
+            })
+            .unwrap_or(false)
+    }
+}
+
+struct PidFileGuard(PathBuf);
+
+impl Drop for PidFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn write_pid(data_dir: &Path) -> anyhow::Result<PidFileGuard> {
+    let path = pid_path(data_dir);
+    if let Some(pid) = read_pid(data_dir)
+        && process_alive(pid)
+    {
+        anyhow::bail!("runtime 已在后台运行（PID {pid}）");
+    }
+    std::fs::write(&path, std::process::id().to_string())?;
+    Ok(PidFileGuard(path))
+}
+
+async fn run_foreground(data_dir: &Path) -> anyhow::Result<()> {
+    let config = load_config(data_dir).await?;
+    let _pid = write_pid(data_dir)?;
+    tracing::info!(
+        "已加载节点 {}（{}），正在连接控制面…",
+        config.node_id,
+        config.name
+    );
+    connect_loop(&config.server, &config.token, data_dir).await
+}
+
+async fn start_daemon(data_dir: &Path, verbose: bool) -> anyhow::Result<()> {
+    let _config = load_config(data_dir).await?;
+    if let Some(pid) = read_pid(data_dir)
+        && process_alive(pid)
+    {
+        println!("runtime 已在后台运行（PID {pid}）。");
+        return Ok(());
+    }
+
+    let log = log_path(data_dir);
+    let stdout = OpenOptions::new().create(true).append(true).open(&log)?;
+    let stderr = OpenOptions::new().create(true).append(true).open(&log)?;
+    let exe = std::env::current_exe()?;
+    let mut command = {
+        #[cfg(unix)]
+        {
+            let mut command = Command::new(&exe);
+            command.process_group(0);
+            command
+        }
+        #[cfg(windows)]
+        {
+            let mut command = Command::new(&exe);
+            command.creation_flags(0x08000000 | 0x00000200);
+            command
+        }
+    };
+    command
+        .arg("run")
+        .arg("--data-dir")
+        .arg(data_dir)
+        .arg("--foreground")
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
+    if verbose {
+        command.arg("--verbose");
+    }
+    command.spawn()?;
+
+    for _ in 0..20 {
+        if let Some(pid) = read_pid(data_dir)
+            && process_alive(pid)
+        {
+            println!("runtime 已在后台运行（PID {pid}）。");
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tracing::warn!(
+        "后台进程已启动，可稍后使用 fux-runtime status 查看状态；日志：{}",
+        log.display()
+    );
+    Ok(())
+}
+
+async fn print_status(data_dir: &Path) {
+    let config = match load_config(data_dir).await {
+        Ok(config) => config,
+        Err(_) => {
+            println!("尚未配对，请先运行 fux-runtime join。");
+            return;
+        }
+    };
+    let pid = read_pid(data_dir);
+    let running = pid.map(process_alive).unwrap_or(false);
+    if !running && let Some(_) = pid {
+        let _ = std::fs::remove_file(pid_path(data_dir));
+    }
+    println!("节点：{} ({})", config.name, config.node_id);
+    println!("控制面：{}", config.server);
+    println!("状态：{}", if running { "运行中" } else { "已停止" });
+    if let Some(pid) = pid.filter(|_| running) {
+        println!("PID：{pid}");
+    }
+    println!("日志：{}", log_path(data_dir).display());
+}
+
+fn print_logs(data_dir: &Path, lines: usize) -> anyhow::Result<()> {
+    let path = log_path(data_dir);
+    if !path.exists() {
+        println!("暂无日志。");
+        return Ok(());
+    }
+    for line in tail_file(&path, lines)? {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn tail_file(path: &Path, lines: usize) -> std::io::Result<Vec<String>> {
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    let start = len.saturating_sub(64 * 1024);
+    file.seek(SeekFrom::Start(start))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    let mut all: Vec<String> = text.lines().map(str::to_string).collect();
+    if all.len() > lines {
+        all = all.split_off(all.len() - lines);
+    }
+    Ok(all)
+}
+
+fn stop_daemon(data_dir: &Path) -> anyhow::Result<()> {
+    let Some(pid) = read_pid(data_dir) else {
+        println!("runtime 未运行。");
+        return Ok(());
+    };
+    if !process_alive(pid) {
+        let _ = std::fs::remove_file(pid_path(data_dir));
+        println!("runtime 未运行。");
+        return Ok(());
+    }
+    #[cfg(unix)]
+    Command::new("kill").arg(pid.to_string()).status()?;
+    #[cfg(windows)]
+    Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    for _ in 0..50 {
+        if !process_alive(pid) {
+            let _ = std::fs::remove_file(pid_path(data_dir));
+            println!("runtime 已停止。");
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    #[cfg(unix)]
+    Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()?;
+    let _ = std::fs::remove_file(pid_path(data_dir));
+    println!("runtime 已停止。");
+    Ok(())
+}
+
+struct CallbackState {
+    expected: String,
+    sender: Mutex<Option<oneshot::Sender<String>>>,
+}
+
+async fn pair_callback(
+    query: web::Query<HashMap<String, String>>,
+    state: web::Data<CallbackState>,
+) -> HttpResponse {
+    if query.get("state").map(String::as_str) != Some(state.expected.as_str()) {
+        return HttpResponse::BadRequest().body("授权状态校验失败，请重新运行 fux-runtime join。");
+    }
+    let Some(code) = query.get("code").filter(|code| !code.is_empty()) else {
+        return HttpResponse::BadRequest().body("授权响应缺少配对码。");
+    };
+    let mut sender = state.sender.lock().await;
+    let Some(tx) = sender.take() else {
+        return HttpResponse::Conflict().body("该授权请求已完成。");
+    };
+    let _ = tx.send(code.clone());
+    HttpResponse::Ok()
+        .content_type("text/html; charset=utf-8")
+        .body("<!doctype html><html><body><h2>授权成功</h2><p>可以关闭此页面，runtime 正在连接控制面。</p></body></html>")
+}
+
+async fn browser_authorize(base_url: &str, name: &str) -> anyhow::Result<String> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let callback = format!("http://127.0.0.1:{port}/callback");
+    let state = hex::encode(rand::random::<[u8; 16]>());
+    let (tx, rx) = oneshot::channel();
+    let callback_state = web::Data::new(CallbackState {
+        expected: state.clone(),
+        sender: Mutex::new(Some(tx)),
+    });
+    let server = HttpServer::new(move || {
+        App::new()
+            .app_data(callback_state.clone())
+            .route("/callback", web::get().to(pair_callback))
+    })
+    .workers(1)
+    .listen(listener)?
+    .run();
+    let handle = server.handle();
+    tokio::spawn(server);
+
+    let mut url = reqwest::Url::parse(&format!("{}/pair", base_url.trim_end_matches('/')))?;
+    url.query_pairs_mut()
+        .append_pair("state", &state)
+        .append_pair("name", name)
+        .append_pair("callback", &callback);
+    println!("请在浏览器中完成授权：{url}");
+    if let Err(e) = open_browser(url.as_str()) {
+        tracing::warn!("无法自动打开浏览器：{e}");
+    }
+
+    let result = timeout(Duration::from_secs(300), rx).await;
+    handle.stop(true).await;
+    match result {
+        Ok(Ok(code)) => Ok(code),
+        Ok(Err(_)) => anyhow::bail!("授权回调已关闭，请重试"),
+        Err(_) => anyhow::bail!("等待授权超时（5 分钟），请重试"),
+    }
+}
+
+fn open_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        Command::new("explorer").arg(url).spawn().map(|_| ())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(url).spawn().map(|_| ())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg(url).spawn().map(|_| ())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = url;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "当前平台不支持自动打开浏览器",
+        ))
     }
 }
 
@@ -147,13 +535,13 @@ async fn connect_loop(server: &str, token: &str, data_dir: &Path) -> anyhow::Res
         match run_connection(server, token, data_dir).await {
             Ok(true) => reconnect_attempt = 0,
             Ok(false) => {
-                println!("节点令牌已失效，runtime 退出；如需重新加入请使用新配对码。");
+                tracing::warn!("节点令牌已失效，runtime 退出；如需重新加入请使用新配对码。");
                 return Ok(());
             }
-            Err(e) => eprintln!("连接控制面失败: {e:#}"),
+            Err(e) => tracing::warn!("连接控制面失败: {e:#}"),
         }
         let delay = reconnect_delay(reconnect_attempt);
-        println!("{delay} 秒后自动重连…");
+        tracing::info!("{delay} 秒后自动重连…");
         tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
         reconnect_attempt = reconnect_attempt.saturating_add(1);
     }
@@ -221,7 +609,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
         })
     };
 
-    println!("已连接控制面，等待派发…");
+    tracing::info!("已连接控制面，等待派发…");
     let mut removed = false;
     while let Some(Ok(msg)) = ws_stream.next().await {
         let text = match msg {
@@ -241,14 +629,14 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
         match msg {
             ServerMsg::Hello { approved, .. } => {
                 if approved {
-                    println!("节点已批准，可调度。");
+                    tracing::info!("节点已连接，可接收任务。");
+                } else {
+                    tracing::warn!("节点尚未上线，请重新运行 join 完成授权。");
                 }
             }
             ServerMsg::Approval { approved } => {
-                if approved {
-                    println!("admin 已批准，节点上线。");
-                } else {
-                    println!("节点已被控制面移除，停止当前连接。");
+                if !approved {
+                    tracing::warn!("节点已被控制面移除，停止当前连接。");
                     removed = true;
                     break;
                 }
@@ -317,7 +705,7 @@ async fn run_connection(server: &str, token: &str, data_dir: &Path) -> anyhow::R
     for (_, cancel) in running.drain() {
         let _ = cancel.send(());
     }
-    println!("与控制面断开。");
+    tracing::info!("与控制面断开。");
     Ok(!removed)
 }
 
@@ -581,5 +969,36 @@ mod tests {
         assert_eq!(loaded.token, config.token);
         assert_eq!(loaded.node_id, config.node_id);
         assert_eq!(loaded.name, config.name);
+    }
+
+    #[actix_web::test]
+    async fn pair_callback_validates_state_and_returns_code() {
+        use actix_web::{http::StatusCode, test};
+
+        let (tx, rx) = oneshot::channel();
+        let state = web::Data::new(CallbackState {
+            expected: "expected-state".into(),
+            sender: Mutex::new(Some(tx)),
+        });
+        let app = test::init_service(
+            App::new()
+                .app_data(state)
+                .route("/callback", web::get().to(pair_callback)),
+        )
+        .await;
+        let request = test::TestRequest::get()
+            .uri("/callback?state=expected-state&code=pair-code")
+            .to_request();
+        let response = test::call_service(&app, request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(rx.await.unwrap(), "pair-code");
+    }
+
+    #[test]
+    fn tail_file_returns_requested_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("runtime.log");
+        std::fs::write(&path, "1\n2\n3\n4\n").unwrap();
+        assert_eq!(tail_file(&path, 2).unwrap(), vec!["3", "4"]);
     }
 }

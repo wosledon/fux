@@ -8,7 +8,7 @@
 
 - **不自建 Agent loop**：一切智能体（含 AI 助理）绑定 ACP CLI + 模型 + 推理强度
 - **不接 Git 平台 API**：git 原生（worktree / push / 合并检测），凭据用户在节点自理
-- **不做集群**：单控制面 + runtime 安装即注册（出站 WS，配对码 + 一键批准）
+- **不做集群**：单控制面 + runtime 安装即注册（出站 WS，浏览器授权后自动上线）
 - **不做成本预算**：质量阀防失控（循环 / 停滞 / 中断 / 硬上限熔断）
 - **交付审核可选 PR/MR**：默认本地提交；审核时选择推送并打开创建页，再凭链接做合并检测，无远程可由管理员人工确认
 - **不做团队/主管分派**：编排统一走工作流 DAG（节点绑定智能体），依赖满足即并行，支持条件分支
@@ -44,23 +44,22 @@ frontend/            React 19 + MUI 前端
 ## 快速开始
 
 ```powershell
-# 1. 构建（产出 fux / fux-runtime / fux-mock-agent / fux-mcp）
+# 1. 构建后端与前端静态目录
 cargo build
+cd frontend
+npm ci
+npm run build                          # 同时生成 dist/runtime 静态资源
+cd ..
 
 # 2. 启动控制面（把 target/debug 加入 PATH 以便探测 mock/mcp）
 $env:PATH = "$PWD\target\debug;$env:PATH"
 $env:FUX_DATA_DIR = "$PWD\data"        # 可选，默认 ./data
 $env:FUX_JWT_SECRET = "change-me"      # 生产必设
 $env:FUX_MASTER_KEY = "change-me-too"  # 密钥库加密，生产必设
-.\target\debug\fux.exe                 # http://0.0.0.0:8080
-
-# 3. 前端
-cd frontend
-npm install
-npm run dev                            # http://localhost:5173（代理 /api → 8080）
+.\target\debug\fux.exe                 # 前端与 API 同端口：http://localhost:8080
 ```
 
-浏览器打开 http://localhost:5173 → 注册 → 新建工作区。
+浏览器打开 http://localhost:8080 → 注册 → 新建工作区。开发前端时可单独运行 `cd frontend; npm run dev`。
 
 ### 5 分钟演示（mock agent）
 
@@ -89,16 +88,13 @@ mock 提示词关键字：`LOOP`=循环抽搐（触发质量阀）`FAIL`=突然�
 
 ### 多节点
 
-1. 「节点」页生成配对码（24h 一次性）
-2. 在另一台机器安装独立 runtime：
-   - Windows：`irm https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.ps1 | iex`
-   - macOS / Linux：`curl -fsSL https://raw.githubusercontent.com/wosledon/fux/main/scripts/install-runtime.sh | bash`
-   - 使用前端静态站点时，从部署后的 `/runtime/` 目录安装：
-     - Windows：`$script = irm https://<站点>/runtime/install-runtime.ps1; & ([scriptblock]::Create($script)) -BaseUrl https://<站点>/runtime`
-     - macOS / Linux：`curl -fsSL https://<站点>/runtime/install-runtime.sh | bash -s -- --base-url https://<站点>/runtime`
+1. 复制节点页的一条安装命令
+2. 在另一台机器执行，脚本会安装 runtime、校验 SHA256 并自动打开授权页：
+   - Windows：`$script = irm http://<控制面>:8080/runtime/install-runtime.ps1; & ([scriptblock]::Create($script)) -BaseUrl http://<控制面>:8080/runtime -Join`
+   - macOS / Linux：`curl -fsSL http://<控制面>:8080/runtime/install-runtime.sh | bash -s -- --base-url http://<控制面>:8080/runtime --join`
    - 也可从 [Releases](https://github.com/wosledon/fux/releases/latest) 手动下载对应平台的压缩包
-3. 执行 `fux-runtime join http://<控制面>:8080 --code <配对码>`；重启时使用 `fux-runtime run`
-4. 节点页批准 → 上线；调度按「项目本地性 → CLI 能力 → 负载」亲和分发
+3. 在浏览器登录并点击「授权此节点」即可完成注册并自动上线；runtime 默认后台运行，可用 `fux-runtime status` 查看状态
+4. 节点归属于授权用户；工作区管理员可查看全部节点，调度按「项目本地性 → CLI 能力 → 工作区成员节点」亲和分发
 5. 节点失联 → 租约过期任务自动回收（重试≤3 后阻塞）
 
 安装目录、升级与服务化配置见 [`docs/RUNTIME.md`](docs/RUNTIME.md)。
@@ -132,6 +128,7 @@ cd frontend; npm run build   # tsc + vite + runtime 静态资源
 | -------------- | ---------------- | ----------------------- |
 | FUX_ADDR       | 0.0.0.0:8080     | 监听地址                |
 | FUX_DATA_DIR   | ./data           | 数据/检出/worktree 目录 |
+| FUX_FRONTEND_DIR | ./frontend/dist | 前端静态目录            |
 | FUX_JWT_SECRET | dev 默认（告警） | JWT 签名                |
 | FUX_MASTER_KEY | dev 默认         | 密钥库加密              |
 | RUST_LOG       | info             | 日志级别                |

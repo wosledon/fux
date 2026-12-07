@@ -101,6 +101,23 @@ pub(crate) async fn pick_node(
     {
         return "local".into();
     }
+    if let Some(preferred) = agent.preferred_node_id.as_deref()
+        && let Ok(node) = sqlx::query_as::<_, Node>(
+            "SELECT n.* FROM nodes n WHERE n.id = ? AND (n.id = 'local' OR EXISTS (
+                SELECT 1 FROM workspace_members wm
+                WHERE wm.workspace_id = ? AND wm.user_id = n.user_id
+             ))",
+        )
+        .bind(preferred)
+        .bind(&agent.workspace_id)
+        .fetch_one(&state.db)
+        .await
+        && node.approved == 1
+        && node.conn_status == "online"
+        && has_cli(&node.capabilities)
+    {
+        return node.id;
+    }
     let local = sqlx::query_as::<_, Node>("SELECT * FROM nodes WHERE id = 'local'")
         .fetch_one(&state.db)
         .await
@@ -110,8 +127,19 @@ pub(crate) async fn pick_node(
     {
         return "local".into();
     }
-    let remotes = sqlx::query_as::<_, Node>("SELECT * FROM nodes WHERE approved = 1 AND conn_status = 'online' AND id != 'local' ORDER BY last_heartbeat DESC")
-        .fetch_all(&state.db).await.unwrap_or_default();
+    let remotes = sqlx::query_as::<_, Node>(
+        "SELECT n.* FROM nodes n
+         WHERE n.approved = 1 AND n.conn_status = 'online' AND n.id != 'local'
+           AND EXISTS (
+             SELECT 1 FROM workspace_members wm
+             WHERE wm.workspace_id = ? AND wm.user_id = n.user_id
+           )
+         ORDER BY n.last_heartbeat DESC",
+    )
+    .bind(&agent.workspace_id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
     for n in remotes {
         if has_cli(&n.capabilities) {
             return n.id;

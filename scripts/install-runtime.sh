@@ -5,6 +5,9 @@ repository="${FUX_RUNTIME_REPOSITORY:-wosledon/fux}"
 version="latest"
 base_url="${FUX_RUNTIME_BASE_URL:-}"
 install_dir="${FUX_RUNTIME_INSTALL_DIR:-$HOME/.local/bin}"
+join=0
+control_url=""
+node_name="fux-node"
 dry_run=0
 
 usage() {
@@ -14,6 +17,9 @@ usage() {
 选项：
   --version <版本>    安装指定版本，例如 0.1.0 或 v0.1.0（默认 latest）
   --base-url <地址>   从静态站点下载 runtime，例如 https://fux.example.com/runtime
+  --join             安装后自动打开浏览器授权页
+  --control-url <地址> 授权所用控制面 Web 地址（默认从 --base-url 推导）
+  --name <名称>       节点名称（默认 fux-node）
   --install-dir <目录> 安装目录（默认 ~/.local/bin）
   --dry-run           只显示下载地址和安装目录
   -h, --help          显示帮助
@@ -28,6 +34,18 @@ while [[ $# -gt 0 ]]; do
       ;;
     --base-url)
       base_url="${2:?缺少静态基址}"
+      shift 2
+      ;;
+    --join)
+      join=1
+      shift
+      ;;
+    --control-url)
+      control_url="${2:?缺少控制面地址}"
+      shift 2
+      ;;
+    --name)
+      node_name="${2:?缺少节点名称}"
       shift 2
       ;;
     --install-dir)
@@ -134,7 +152,18 @@ mkdir -p "$install_dir"
 install -m 755 "$source_bin" "$install_dir/fux-runtime"
 
 echo "安装完成：$install_dir/fux-runtime"
-echo "下一步：fux-runtime join http://<控制面>:8080 --code <配对码>"
+if [[ "$join" == "1" ]]; then
+  if [[ -z "$control_url" ]]; then
+    control_url="${base_url%/runtime}"
+  fi
+  if [[ -z "$control_url" ]]; then
+    echo "自动授权需要 --base-url 或 --control-url。" >&2
+    exit 1
+  fi
+  echo "正在打开浏览器授权页…"
+  exec "$install_dir/fux-runtime" join --base-url "$control_url" --name "$node_name"
+fi
+echo "下一步：fux-runtime join --base-url http://<控制面Web地址>（配对后默认后台运行）"
 case ":$PATH:" in
   *":$install_dir:"*) ;;
   *) echo "请将 $install_dir 加入 PATH，或使用绝对路径运行。" ;;

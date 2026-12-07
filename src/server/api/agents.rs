@@ -121,6 +121,7 @@ struct AgentReq {
     gates: Option<Value>,
     max_concurrent: Option<i64>,
     match_tags: Option<Vec<String>>,
+    preferred_node_id: Option<String>,
     skill_ids: Option<Vec<String>>,
     mcp_servers: Option<Vec<McpGrant>>,
 }
@@ -161,6 +162,29 @@ async fn save_grants(state: &SharedState, agent_id: &str, body: &AgentReq) -> Ap
     Ok(())
 }
 
+async fn validate_preferred_node(
+    state: &SharedState,
+    workspace_id: &str,
+    node_id: &str,
+) -> ApiResult<()> {
+    let allowed: Option<String> = sqlx::query_scalar(
+        "SELECT n.id FROM nodes n WHERE n.id = ? AND (n.id = 'local' OR EXISTS (
+            SELECT 1 FROM workspace_members wm
+            WHERE wm.workspace_id = ? AND wm.user_id = n.user_id
+         ))",
+    )
+    .bind(node_id)
+    .bind(workspace_id)
+    .fetch_optional(&state.db)
+    .await?;
+    if allowed.is_none() {
+        return Err(ApiError::bad_request(
+            "首选节点不存在或不属于当前工作区成员",
+        ));
+    }
+    Ok(())
+}
+
 async fn create(
     state: SharedState,
     user: AuthUser,
@@ -176,8 +200,16 @@ async fn create(
     if cli.is_none() {
         return Err(ApiError::bad_request("CLI 条目不存在"));
     }
+    let preferred_node_id = body
+        .preferred_node_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if let Some(node_id) = preferred_node_id {
+        validate_preferred_node(&state, &ws_id, node_id).await?;
+    }
     let id = crate::new_id();
-    sqlx::query("INSERT INTO agents (id, workspace_id, name, cli_entry_id, model, reasoning_effort, system_prompt, policy, gates, max_concurrent, match_tags) VALUES (?,?,?,?,?,?,?,?,?,?,?)")
+    sqlx::query("INSERT INTO agents (id, workspace_id, name, cli_entry_id, model, reasoning_effort, system_prompt, policy, gates, max_concurrent, match_tags, preferred_node_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
         .bind(&id).bind(&ws_id).bind(&body.name).bind(&body.cli_entry_id)
         .bind(body.model.clone().unwrap_or_default())
         .bind(body.reasoning_effort.clone().unwrap_or_else(|| "medium".into()))
@@ -186,6 +218,7 @@ async fn create(
         .bind(body.gates.clone().unwrap_or(json!({})).to_string())
         .bind(body.max_concurrent.unwrap_or(1))
         .bind(serde_json::to_string(&body.match_tags.clone().unwrap_or_default()).unwrap())
+        .bind(preferred_node_id)
         .execute(&state.db).await?;
     save_grants(&state, &id, &body).await?;
     Ok(HttpResponse::Ok().json(agent_json(&state, &load_agent(&state, &id).await?).await?))
@@ -200,7 +233,16 @@ async fn patch(
     let id = path.into_inner();
     let a = load_agent(&state, &id).await?;
     require(&state.db, &a.workspace_id, &user.id, "admin").await?;
-    sqlx::query("UPDATE agents SET name=?, cli_entry_id=?, model=?, reasoning_effort=?, system_prompt=?, policy=?, gates=?, max_concurrent=?, match_tags=? WHERE id=?")
+    let preferred_node_id = match body.preferred_node_id.as_deref() {
+        Some(node_id) if !node_id.trim().is_empty() => {
+            let node_id = node_id.trim();
+            validate_preferred_node(&state, &a.workspace_id, node_id).await?;
+            Some(node_id.to_string())
+        }
+        Some(_) => None,
+        None => a.preferred_node_id.clone(),
+    };
+    sqlx::query("UPDATE agents SET name=?, cli_entry_id=?, model=?, reasoning_effort=?, system_prompt=?, policy=?, gates=?, max_concurrent=?, match_tags=?, preferred_node_id=? WHERE id=?")
         .bind(&body.name).bind(&body.cli_entry_id)
         .bind(body.model.clone().unwrap_or(a.model))
         .bind(body.reasoning_effort.clone().unwrap_or(a.reasoning_effort))
@@ -209,6 +251,7 @@ async fn patch(
         .bind(body.gates.clone().map(|v| v.to_string()).unwrap_or(a.gates))
         .bind(body.max_concurrent.unwrap_or(a.max_concurrent))
         .bind(body.match_tags.clone().map(|t| serde_json::to_string(&t).unwrap()).unwrap_or(a.match_tags))
+        .bind(preferred_node_id)
         .bind(&id).execute(&state.db).await?;
     save_grants(&state, &id, &body).await?;
     Ok(HttpResponse::Ok().json(agent_json(&state, &load_agent(&state, &id).await?).await?))
